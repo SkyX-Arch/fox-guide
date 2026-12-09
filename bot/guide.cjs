@@ -20,6 +20,12 @@ const menu = [
 const commandScreens = new Map([...menu.map(([name, , page]) => [name, page]), ["admin", "admin"], ["id", "id"], ["cancel", "draft_cancel"]]);
 const botCommands = menu.map(([command, description]) => ({ command, description }));
 
+const startScreens = new Map([
+  ["onboarding", "onboarding"], ["sections", "sections"], ["question", "question"],
+  ["events", "events"], ["my_events", "my_events"], ["saved", "saved"], ["suggest", "suggestions"],
+  ...materials.map(item => [`material_${item.id}`, `article:${item.id}`])
+]);
+
 const steps = [
   { id: "rules", title: "Познакомиться с правилами", text: "Для знакомства начни с закрепа. Спроси согласие, прежде чем писать человеку в личку, и сохраняй чужие истории внутри чата.", url: "rulesUrl", label: "Открыть правила" },
   { id: "pick", title: "Найти материал по теме", text: "Загляни в подборку и выбери карточку по теме, которая тебе сейчас близка. Её можно сохранить в /saved.", next: "materials", label: "Посмотреть материалы" },
@@ -354,4 +360,4 @@ function consumeText(message, updateId, context) {
   return undefined;
 }
 
-module.exports = { botCommands, commandScreens, consumeText, showPage, parseEvent };
+module.exports = { botCommands, commandScreens, startScreens, consumeText, showPage, parseEvent };

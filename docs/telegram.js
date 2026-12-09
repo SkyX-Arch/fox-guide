@@ -1,5 +1,17 @@
 "use strict";
 
+function botLink(action = "") {
+  const url = new URL(`https://t.me/${foxConfig.botUsername}`);
+  if (action) url.searchParams.set("start", action);
+  return url.href;
+}
+
+async function telegramApp() {
+  const sdk = window.Telegram?.WebApp ?? await loadTelegramSdk();
+  sdk?.ready();
+  return sdk;
+}
+
 async function createBookmarkClient() {
   if (location.protocol !== "https:" || !foxConfig.apiOrigin) return null;
   const origin = new URL(foxConfig.apiOrigin);
@@ -8,8 +20,7 @@ async function createBookmarkClient() {
     throw new Error("Для синхронизации нужен публичный HTTPS-адрес API.");
   }
 
-  const sdk = window.Telegram?.WebApp ?? await loadTelegramSdk();
-  sdk?.ready();
+  const sdk = await telegramApp();
   if (!sdk?.initData) return null;
   const authorization = `tma ${sdk.initData}`;
 

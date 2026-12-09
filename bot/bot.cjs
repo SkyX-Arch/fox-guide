@@ -4,7 +4,7 @@ const { setTimeout: sleep } = require("node:timers/promises");
 const { mkdirSync } = require("node:fs");
 const { dirname, join, resolve } = require("node:path");
 const { openStore } = require("./store.cjs");
-const { botCommands, commandScreens, consumeText, showPage } = require("./guide.cjs");
+const { botCommands, commandScreens, startScreens, consumeText, showPage } = require("./guide.cjs");
 const { startMiniAppApi } = require("./mini-app.cjs");
 
 async function handleUpdate(update, api, config, store, username) {
@@ -26,9 +26,10 @@ async function handleUpdate(update, api, config, store, username) {
   } else {
     const text = message.text?.trim();
     if (text?.startsWith("/")) {
-      const [command, recipient] = text.slice(1).split(/\s+/, 1)[0].toLowerCase().split("@");
+      const [address, payload] = text.slice(1).split(/\s+/, 2);
+      const [command, recipient] = address.toLowerCase().split("@");
       if (recipient && recipient !== username.toLowerCase()) return;
-      const page = commandScreens.get(command);
+      const page = (command === "start" ? startScreens.get(payload) : undefined) ?? commandScreens.get(command);
       result = page ? navigate(page, context) : showPage("help", context);
     } else {
       result = consumeText(message, update.update_id, context);

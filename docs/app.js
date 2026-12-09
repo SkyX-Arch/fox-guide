@@ -2,45 +2,13 @@
 
 const main = document.querySelector("#main");
 const notice = document.querySelector("#notice");
-const storageKey = "v-svoey-shkure-guide-v1";
-const paths = ["first", "talk", "read", "question", "materials", "contact"];
-const feedbackTitles = Object.fromEntries([
-  ...sections.map(section => [section.id, section.title]),
-  ["question", "Вопрос дня"], ["materials", "Материалы"], ["contact", "Связь с командой"]
-]);
-
-let state = loadState();
 let topic = "";
-let draft = { type: "Предложение", text: "" };
 let noticeTimer;
-let connectionState = location.protocol === "https:" && foxConfig.apiOrigin ? "connecting" : "local";
+let connectionState = foxConfig.apiOrigin && location.protocol === "https:" ? "connecting" : "chat";
 let bookmarkClient;
-let remoteSaves;
+let remoteSaves = [];
 let syncBusy = false;
 let syncError = "";
-
-function loadState() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(storageKey));
-    return {
-      saves: materials.filter(item => saved?.saves?.includes?.(item.id)).map(item => item.id),
-      feedback: Object.fromEntries(paths.filter(id => ["yes", "no"].includes(saved?.feedback?.[id]))
-        .map(id => [id, saved.feedback[id]]))
-    };
-  } catch {
-    return { saves: [], feedback: {} };
-  }
-}
-
-function persist() {
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(state));
-    return true;
-  } catch {
-    notify("Браузер ограничил хранилище. Изменения сохранятся до закрытия страницы.");
-    return false;
-  }
-}
 
 function notify(message) {
   clearTimeout(noticeTimer);
@@ -70,7 +38,7 @@ function home() {
           <p class="eyebrow"><span aria-hidden="true">✦</span> Лис-проводник</p>
           <h1>Привет!<br> Покажу, куда<br class="hero-break"> заглянуть<span>.</span></h1>
           <p>Для тех, кто впервые в «В своей шкуре», ищет компанию или хочет что-нибудь почитать.</p>
-          <a class="button primary" href="#route/first">Я здесь впервые ${arrow}</a>
+          ${telegramButton("Открыть в Telegram")}
         </div>
         <div class="fox-scene" aria-hidden="true">
           <div class="halo"></div>
@@ -103,27 +71,31 @@ function page(title, description, content, eyebrow = "") {
   </section>`;
 }
 
-function feedback(id) {
-  return `<div class="feedback" data-feedback="${id}">
-    <span>Это помогло?</span>
-    <button class="chip" data-rate="yes" aria-pressed="${state.feedback[id] === "yes"}">Да</button>
-    <button class="chip" data-rate="no" aria-pressed="${state.feedback[id] === "no"}">Нет</button>
-  </div>`;
-}
-
 function route(section) {
+  const actions = {
+    first: telegramButton("Пройти первые шаги в Telegram", "onboarding"),
+    talk: telegramButton("Открыть разделы в Telegram", "sections"),
+    read: `<a class="button primary" href="#materials">Открыть подборку ${arrow}</a>`
+  };
   return page(section.title, section.summary, `
     <div class="panel">
       <ol class="steps">${section.steps.map(([label, detail]) => `<li><strong>${label}</strong><p>${detail}</p></li>`).join("")}</ol>
-      ${section.id === "first" ? '<p class="hint">Правила и знакомства описаны как пример маршрута. Ссылки на чаты появятся при подключении Telegram.</p>' : ""}
-      <a class="button primary" href="#${section.next}">${section.action} ${arrow}</a>
-    </div>${feedback(section.id)}`, "Разделы сообщества");
+      ${actions[section.id]}
+    </div>`, "Разделы сообщества");
 }
 
 function savedButton(id) {
-  const saved = currentSaves().includes(id);
-  const disabled = connectionState === "connecting" || connectionState === "offline";
-  return `<button class="icon-button" data-save="${id}" ${disabled ? "disabled" : ""} aria-pressed="${saved}" aria-label="${saved ? "Убрать из сохранённого" : "Сохранить материал"}" title="${saved ? "Убрать из сохранённого" : "Сохранить материал"}">${bookmark}</button>`;
+  if (connectionState !== "online") {
+    const label = "Открыть материал в Telegram для сохранения";
+    return `<a class="icon-button" href="${botLink(`material_${id}`)}" aria-label="${label}" title="${label}">${bookmark}</a>`;
+  }
+  const saved = remoteSaves.includes(id);
+  const label = saved ? "Убрать из сохранённого" : "Сохранить материал";
+  return `<button class="icon-button" type="button" data-save="${id}" aria-pressed="${saved}" aria-label="${label}" title="${label}">${bookmark}</button>`;
+}
+
+function telegramButton(label, action = "", style = "primary") {
+  return `<a class="button ${style}" href="${botLink(action)}">${label} ${arrow}</a>`;
 }
 
 function materialCards(items) {
@@ -136,12 +108,11 @@ function materialCards(items) {
 }
 
 function library() {
-  return page("Материалы", "Три пробные карточки о том, как мы относимся к себе и друг к другу.", `
+  return page("Материалы", "О том, как мы относимся к себе и друг к другу.", `
     <div class="filters" role="group" aria-label="Тема материалов">
       ${["", ...topics].map(label => `<button class="chip" data-topic="${label}" aria-pressed="${topic === label}">${label || "Все темы"}</button>`).join("")}
     </div>
-    ${materialCards(materials.filter(item => !topic || item.topic === topic))}
-    ${feedback("materials")}`);
+    ${materialCards(materials.filter(item => !topic || item.topic === topic))}`);
 }
 
 function article(item) {
@@ -150,20 +121,21 @@ function article(item) {
       ${item.body.map(text => `<p>${text}</p>`).join("")}
       <p class="prompt">${item.prompt}</p>
       <div class="article-actions"><a class="text-link" href="#materials"><span aria-hidden="true">←</span> К материалам</a>${savedButton(item.id)}</div>
-    </article>${feedback("materials")}`, item.topic);
+    </article>`, item.topic);
 }
 
 function saved() {
-  const items = materials.filter(item => currentSaves().includes(item.id));
-  const status = {
-    local: "Закладки доступны в этом браузере.",
-    connecting: "Загружаем закладки из Telegram.",
-    online: "Эти закладки также видны в команде /saved.",
-    offline: "Закладки Telegram недоступны. Повтори подключение внизу страницы."
-  };
-  return page("Сохранённое", status[connectionState], items.length ? materialCards(items) : connectionState === "local" || connectionState === "online" ? `
+  if (connectionState !== "online") {
+    const detail = connectionState === "connecting"
+      ? "Проверяем подключение к Лису."
+      : "Твои закладки можно открыть командой /saved в чате с Лисом.";
+    return page("Сохранённое", detail, telegramButton("Открыть закладки в Telegram", "saved"));
+  }
+  const items = materials.filter(item => remoteSaves.includes(item.id));
+  return page("Сохранённое", "Закладки доступны здесь и в команде /saved.",
+    items.length ? materialCards(items) : `
     <div class="panel empty"><h2>Здесь пока пусто</h2><p>Нажми на значок закладки рядом с материалом, чтобы вернуться к нему позже.</p>
-    <a class="button primary" href="#materials">К материалам ${arrow}</a></div>` : "");
+    <a class="button primary" href="#materials">К материалам ${arrow}</a></div>`);
 }
 
 function questionPage() {
@@ -172,31 +144,24 @@ function questionPage() {
     <div class="panel question-detail"><span class="tile-icon white" aria-hidden="true">✳</span>
       <p class="eyebrow">${label}</p><h2>${question}</h2>
       <p>Повод начать разговор. Скопируй вопрос, если захочешь задать его в чате.</p>
-      <button class="button primary" data-copy="question">Скопировать вопрос</button>
-    </div>${feedback("question")}`);
+      <div class="link-actions">
+        <button class="button primary" type="button" data-copy>Скопировать вопрос</button>
+        ${telegramButton("Вопрос в Telegram", "question", "secondary")}
+      </div>
+    </div>`);
+}
+
+function events() {
+  return page("Встречи", "Посмотри ближайшие встречи и запишись через Лиса в Telegram.", `
+    <div class="link-actions">
+      ${telegramButton("Посмотреть встречи", "events")}
+      ${telegramButton("Мои записи", "my_events", "secondary")}
+    </div>`);
 }
 
 function contact() {
-  return page("Связь с командой", "Подготовь черновик сообщения администрации. В демо его можно скопировать.", `
-    <div class="panel contact">
-      <label for="message-type">Тема сообщения</label>
-      <select id="message-type">
-        <option>Предложение</option><option>Вопрос по сообществу</option><option>Сообщить о проблеме</option>
-      </select>
-      <label for="message-text">Сообщение</label>
-      <textarea id="message-text" rows="5" maxlength="2000" placeholder="Что хочется передать команде?"></textarea>
-      <button class="button primary" data-copy="draft" disabled>Скопировать черновик</button>
-    </div>${feedback("contact")}`);
-}
-
-function results() {
-  const ratings = Object.values(state.feedback);
-  const yes = ratings.filter(value => value === "yes").length;
-  return page("Итоги теста", "Здесь видны последние оценки каждого сценария в этом браузере.", `
-    <div class="panel">
-      <p class="score">Помогло <strong>${yes}</strong><span>Не помогло <strong>${ratings.length - yes}</strong></span></p>
-      <dl class="results">${paths.map(id => `<div><dt>${feedbackTitles[id]}</dt><dd>${({ yes: "Помогло", no: "Не помогло" })[state.feedback[id]] ?? "Без оценки"}</dd></div>`).join("")}</dl>
-    </div>`);
+  return page("Связь с командой", "Отправь идею или замечание через Лиса. В том же чате можно посмотреть статус предложения.",
+    telegramButton("Открыть предложения в Telegram", "suggest"));
 }
 
 function render(focus = false) {
@@ -211,8 +176,8 @@ function render(focus = false) {
     article: () => item ? article(item) : library(),
     saved,
     question: questionPage,
-    contact,
-    results
+    events,
+    contact
   };
   const current = Object.hasOwn(screens, view) ? view : "home";
   main.innerHTML = screens[current]();
@@ -222,11 +187,6 @@ function render(focus = false) {
     else link.removeAttribute("aria-current");
   }
   updateStorageStatus();
-  if (current === "contact") {
-    document.querySelector("#message-type").value = draft.type;
-    document.querySelector("#message-text").value = draft.text;
-    updateCopyButton();
-  }
   document.title = `${main.querySelector("h1").textContent.replace(/\s+/g, " ").trim()} · Лис-проводник`;
   if (focus) {
     main.focus({ preventScroll: true });
@@ -234,16 +194,13 @@ function render(focus = false) {
   }
 }
 
-function currentSaves() {
-  return connectionState === "local" ? state.saves : remoteSaves ?? [];
-}
-
 function updateStorageStatus() {
   const count = document.querySelector("#saved-count");
-  count.textContent = currentSaves().length;
-  count.hidden = !currentSaves().length;
-  document.querySelector("#storage-status").textContent = {
-    local: "Локальное демо · закладки в браузере",
+  count.textContent = remoteSaves.length;
+  count.hidden = connectionState !== "online" || !remoteSaves.length;
+  const status = document.querySelector("#storage-status");
+  status.textContent = {
+    chat: "",
     connecting: "Подключаем закладки Telegram",
     online: "Закладки синхронизируются с Telegram",
     offline: syncError || "Закладки Telegram недоступны"
@@ -252,7 +209,7 @@ function updateStorageStatus() {
 }
 
 async function syncBookmarks(method = "GET", id) {
-  if (syncBusy || connectionState === "local") return;
+  if (syncBusy || connectionState === "chat") return;
   syncBusy = true;
   try {
     bookmarkClient ??= await createBookmarkClient();
@@ -262,7 +219,7 @@ async function syncBookmarks(method = "GET", id) {
       connectionState = "online";
       if (method !== "GET") notify(method === "PUT" ? "Материал сохранён в Telegram." : "Закладка удалена.");
     } else {
-      connectionState = "local";
+      connectionState = "chat";
     }
   } catch (error) {
     connectionState = "offline";
@@ -283,10 +240,6 @@ async function syncBookmarks(method = "GET", id) {
       updateStorageStatus();
     }
   }
-}
-
-function updateCopyButton() {
-  document.querySelector('[data-copy="draft"]').disabled = !draft.text.trim();
 }
 
 async function copyText(text) {
@@ -312,55 +265,42 @@ async function copyText(text) {
 main.addEventListener("click", async event => {
   const button = event.target.closest("button");
   if (!button) return;
-  const { topic: chosenTopic, save, rate, copy } = button.dataset;
+  const { topic: chosenTopic, save } = button.dataset;
   if (chosenTopic !== undefined) {
     topic = chosenTopic;
     render();
     main.querySelector('[data-topic][aria-pressed="true"]').focus();
   }
-  if (save) {
-    if (connectionState === "online") {
-      await syncBookmarks(currentSaves().includes(save) ? "DELETE" : "PUT", save);
-      return;
-    }
-    if (connectionState !== "local") return;
-    const wasSaved = state.saves.includes(save);
-    state.saves = wasSaved ? state.saves.filter(id => id !== save) : [...state.saves, save];
-    if (persist()) notify(wasSaved ? "Материал убран из сохранённого." : "Материал сохранён.");
-    render();
-    (main.querySelector(`[data-save="${save}"]`) ?? main.querySelector("[data-save]") ?? main).focus();
+  if (save && connectionState === "online") {
+    await syncBookmarks(remoteSaves.includes(save) ? "DELETE" : "PUT", save);
   }
-  if (rate) {
-    const id = button.closest("[data-feedback]").dataset.feedback;
-    state.feedback[id] = rate;
-    for (const option of button.closest("[data-feedback]").querySelectorAll("button")) {
-      option.setAttribute("aria-pressed", option === button);
-    }
-    if (persist()) notify("Оценка сохранена. Спасибо!");
-  }
-  if (copy) {
-    const text = copy === "question" ? main.querySelector(".question-detail h2").textContent : `${draft.type}\n\n${draft.text.trim()}`;
+  if (button.hasAttribute("data-copy")) {
+    const text = main.querySelector(".question-detail h2").textContent;
     const copied = await copyText(text);
-    notify(copied ? "Скопировано." : "Буфер недоступен. Текст можно выделить и скопировать вручную.");
+    notify(copied ? "Скопировано." : "Выдели вопрос и скопируй его вручную.");
   }
 });
 
-main.addEventListener("input", event => {
-  if (event.target.id === "message-text") {
-    draft.text = event.target.value;
-    updateCopyButton();
-  }
-  if (event.target.id === "message-type") draft.type = event.target.value;
+document.addEventListener("click", event => {
+  const link = event.target.closest('a[href^="https://t.me/"]');
+  const sdk = window.Telegram?.WebApp;
+  if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey || !sdk?.initData || !sdk.openTelegramLink) return;
+  event.preventDefault();
+  sdk.openTelegramLink(link.href);
 });
 
 document.querySelector(".skip").addEventListener("click", event => {
   event.preventDefault();
   main.focus();
 });
+document.querySelector("#footer-bot").href = botLink();
 window.addEventListener("hashchange", () => render(true));
 document.querySelector("#sync-retry").addEventListener("click", () => { void syncBookmarks(); });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && bookmarkClient) void syncBookmarks();
 });
 render();
+if (connectionState === "chat" && location.protocol === "https:" && /(?:^#|&)tgWebAppData=/.test(location.hash)) {
+  void telegramApp().catch(() => {});
+}
 void syncBookmarks();

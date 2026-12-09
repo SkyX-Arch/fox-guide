@@ -58,6 +58,26 @@ function futureEvent() {
   return `Вечер знакомств\n${iso.slice(0, 10).split("-").reverse().join(".")} 19:00 +05:00\nВстречаемся в голосовом чате.\nhttps://example.invalid/meeting`;
 }
 
+test("ссылки сайта открывают нужный экран в чате с Лисом", async t => {
+  const bot = fixture(t);
+  for (const [payload, expected] of [
+    ["onboarding", /Первые шаги · 0 из 3/],
+    ["sections", /зачем ты сегодня заглянул/],
+    ["events", /Ближайшие встречи/],
+    ["my_events", /Твои записи/],
+    ["saved", /нет закладок/],
+    ["suggest", /Предложения команде/],
+    ["question", /Вопрос дня/],
+    ["material_a-pause", /Когда хочется взять паузу/]
+  ]) {
+    assert.match((await bot.text(11, `/start@FoxTestBot ${payload}`)).text, expected);
+  }
+  const article = await bot.text(11, "/start material_a-pause");
+  assert.equal(article.buttons[0].callback_data, "save:a-pause");
+  assert.equal(bot.store.bookmarks(11).length, 0);
+  assert.match((await bot.text(99, "/start admin")).text, /Привет/);
+});
+
 test("прогресс и закладки сохраняются после перезапуска и принадлежат участнику", async t => {
   const bot = fixture(t);
   const start = await bot.text(11, "/start@FoxTestBot");

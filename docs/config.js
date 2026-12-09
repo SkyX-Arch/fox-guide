@@ -1,4 +1,4 @@
 "use strict";
 
-// Укажи публичный HTTPS-адрес локального API, чтобы включить синхронизацию в Telegram.
-const foxConfig = Object.freeze({ apiOrigin: "" });
+// Публичное имя бота. Укажи HTTPS-адрес API, чтобы читать и менять закладки внутри Mini App.
+const foxConfig = Object.freeze({ botUsername: "foxguide_bot", apiOrigin: "" });
