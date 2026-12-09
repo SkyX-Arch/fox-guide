@@ -1,6 +1,8 @@
 "use strict";
 
 const { sections, topics, materials, today } = require("../docs/content.js");
+const { pollPage } = require("./engagement.cjs");
+const { launchUrl } = require("./public-proxy.cjs");
 
 const menu = [
   ["start", "Главное меню", "home"],
@@ -9,6 +11,8 @@ const menu = [
   ["materials", "Подборка материалов", "materials"],
   ["saved", "Мои закладки", "saved"],
   ["question", "Вопрос дня", "question"],
+  ["poll", "Проголосовать в опросе дня", "poll"],
+  ["profile", "Мой профиль и статистика", "profile"],
   ["events", "Ближайшие встречи", "events"],
   ["my_events", "Мои записи на встречи", "my_events"],
   ["suggest", "Предложение команде и его статус", "suggestions"],
@@ -23,6 +27,7 @@ const botCommands = menu.map(([command, description]) => ({ command, description
 const startScreens = new Map([
   ["onboarding", "onboarding"], ["sections", "sections"], ["question", "question"],
   ["events", "events"], ["my_events", "my_events"], ["saved", "saved"], ["suggest", "suggestions"],
+  ["poll", "poll"], ["profile", "profile"],
   ...materials.map(item => [`material_${item.id}`, `article:${item.id}`])
 ]);
 
@@ -184,11 +189,12 @@ function showPage(name, context) {
       store.join(user);
       const rows = [
         [button("Первые шаги", "onboarding"), button("Вопрос дня", "question")],
+        [button("Опрос дня", "poll"), button("Мой профиль", "profile")],
         [button("Материалы", "materials"), button("Мои закладки", "saved")],
         [button("Встречи", "events"), button("Мои записи", "my_events")],
         [button("Разделы", "sections"), button("Предложение команде", "suggestions")]
       ];
-      if (config.webAppUrl) rows.push([{ text: "Открыть Лиса", web_app: { url: config.webAppUrl } }]);
+      if (config.webAppUrl) rows.push([{ text: "Открыть Лиса", web_app: { url: launchUrl(config, user) } }]);
       if (admin) rows.push([button("Панель команды", "admin")]);
       return screen("🦊 Привет! Я Лис-проводник «В своей шкуре». Чем займёмся?", rows);
     }
@@ -196,6 +202,20 @@ function showPage(name, context) {
       return screen(`Команды Лиса\n\n${menu.map(([command, description]) => `/${command} — ${description}`).join("\n")}`);
     case "id":
       return screen(`Твой Telegram ID: ${user}`);
+    case "profile": {
+      const profile = store.profile(user);
+      return screen([
+        "Мой профиль", "",
+        `Первые шаги: ${profile.steps} из ${steps.length}`,
+        `Опросов пройдено: ${profile.polls}`,
+        `Ближайших встреч: ${profile.meetings}`,
+        `Закладок: ${profile.bookmarks}`
+      ].join("\n"), [[button("Опрос дня", "poll")], back()]);
+    }
+    case "poll":
+      return pollPage(context);
+    case "vote":
+      return pollPage(context, name.split(":").slice(1));
     case "onboarding":
       return onboarding(store, user);
     case "step":
@@ -289,16 +309,16 @@ function showPage(name, context) {
       store.cancelDraft(user);
       return screen("Ввод отменён.", [[button("Мои предложения", "suggestions")], back()]);
     case "privacy":
-      return screen("В локальной базе хранятся твой Telegram ID, прогресс, закладки, записи на встречи и отправленные предложения. Ты можешь удалить их из базы бота.", [
+      return screen("В профиле хранятся твой Telegram ID, прогресс, голоса, закладки, записи на встречи и предложения. Их можно удалить. Решения модераторов хранятся отдельно в журнале группы.", [
         [button("Удалить мои данные", "privacy_confirm")], back()
       ]);
     case "privacy_confirm":
-      return screen("Удалить прогресс, закладки, записи и предложения? Это действие нельзя отменить.", [
+      return screen("Удалить прогресс, голоса, закладки, записи и предложения? Это действие нельзя отменить.", [
         [button("Подтвердить удаление", "privacy_delete")], back("privacy", "← Отмена")
       ]);
     case "privacy_delete":
       store.deleteUser(user);
-      return screen("Твои данные удалены из базы Лиса.");
+      return screen("Данные профиля удалены.");
     case "admin":
       return screen("Панель команды", [
         [button("Создать встречу", "event_begin"), button("Управление встречами", "admin_events")],

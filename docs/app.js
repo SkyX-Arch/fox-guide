@@ -4,9 +4,10 @@ const main = document.querySelector("#main");
 const notice = document.querySelector("#notice");
 let topic = "";
 let noticeTimer;
-let connectionState = foxConfig.apiOrigin && location.protocol === "https:" ? "connecting" : "chat";
+let connectionState = (launchTicket || foxConfig.apiOrigin) && location.protocol === "https:" ? "connecting" : "chat";
 let bookmarkClient;
 let remoteSaves = [];
+let remoteProfile;
 let syncBusy = false;
 let syncError = "";
 
@@ -52,7 +53,10 @@ function home() {
         <span class="tile-icon white" aria-hidden="true">✳</span>
         <p class="eyebrow">Вопрос дня <span>·</span> <time>${label}</time></p>
         <h2>${question}</h2>
-        <a class="button secondary" href="#question">Открыть вопрос ${arrow}</a>
+        <div class="link-actions">
+          <a class="button secondary" href="#question">Открыть вопрос ${arrow}</a>
+          ${telegramButton("Опрос дня", "poll", "secondary")}
+        </div>
       </aside>
     </div>
     <section class="route-section" aria-labelledby="route-heading">
@@ -159,6 +163,26 @@ function events() {
     </div>`);
 }
 
+function profile() {
+  const actions = `<div class="link-actions">
+    ${telegramButton("Опрос дня в Telegram", "poll")}
+    ${telegramButton("Профиль в Telegram", "profile", "secondary")}
+  </div>`;
+  if (connectionState !== "online" || !remoteProfile) {
+    return page("Мой профиль", connectionState === "connecting"
+      ? "Подключаем статистику."
+      : "Прогресс, ответы и записи на встречи доступны в твоём профиле в Telegram.", actions);
+  }
+  const { steps, polls, meetings, bookmarks } = remoteProfile;
+  return page("Мой профиль", "", `
+    <dl class="profile-stats">
+      <div><dt>Первые шаги</dt><dd>${steps}</dd></div>
+      <div><dt>Опросы</dt><dd>${polls}</dd></div>
+      <div><dt>Ближайшие встречи</dt><dd>${meetings}</dd></div>
+      <div><dt>Закладки</dt><dd>${bookmarks}</dd></div>
+    </dl>${actions}`);
+}
+
 function contact() {
   return page("Связь с командой", "Отправь идею или замечание через Лиса. В том же чате можно посмотреть статус предложения.",
     telegramButton("Открыть предложения в Telegram", "suggest"));
@@ -177,6 +201,7 @@ function render(focus = false) {
     saved,
     question: questionPage,
     events,
+    profile,
     contact
   };
   const current = Object.hasOwn(screens, view) ? view : "home";
@@ -214,8 +239,13 @@ async function syncBookmarks(method = "GET", id) {
   try {
     bookmarkClient ??= await createBookmarkClient();
     if (bookmarkClient) {
-      const received = await bookmarkClient(method, id);
+      const [received, profile] = await Promise.all([
+        bookmarkClient.bookmarks(method, id),
+        method === "GET" ? bookmarkClient.profile().catch(() => undefined) : undefined
+      ]);
       remoteSaves = materials.filter(item => received.includes(item.id)).map(item => item.id);
+      if (method === "GET") remoteProfile = profile;
+      else if (remoteProfile) remoteProfile.bookmarks = remoteSaves.length;
       connectionState = "online";
       if (method !== "GET") notify(method === "PUT" ? "Материал сохранён в Telegram." : "Закладка удалена.");
     } else {
@@ -229,7 +259,7 @@ async function syncBookmarks(method = "GET", id) {
     if (method !== "GET") notify(syncError);
   } finally {
     syncBusy = false;
-    if (/^#(?:saved|materials|article)(?:\/|$)/.test(location.hash)) {
+    if (/^#(?:saved|materials|article|profile)(?:\/|$)/.test(location.hash)) {
       const focused = document.activeElement?.dataset?.save ?? id;
       render();
       if (focused && document.activeElement === document.body) {

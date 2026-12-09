@@ -6,10 +6,16 @@ const { dirname, join, resolve } = require("node:path");
 const { openStore } = require("./store.cjs");
 const { botCommands, commandScreens, startScreens, consumeText, showPage } = require("./guide.cjs");
 const { startMiniAppApi } = require("./mini-app.cjs");
+const { publicProxyConfig, startPublicProxy } = require("./public-proxy.cjs");
+const { groupCommand, handleJoin, handleConsent } = require("./moderation.cjs");
+const { setPoll } = require("./engagement.cjs");
 
 async function handleUpdate(update, api, config, store, username) {
+  if (update.chat_join_request) return handleJoin(update.chat_join_request, api, config, store);
   const callback = update.callback_query;
+  if (callback?.data?.startsWith("gate:")) return handleConsent(callback, api, config, store);
   const message = callback?.message ?? update.message;
+  if (!callback && message?.chat?.type !== "private" && message) return groupCommand(message, api, config, store, username);
   const user = (callback?.from ?? message?.from)?.id;
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user) || user !== message.chat.id) return;
 
@@ -30,7 +36,8 @@ async function handleUpdate(update, api, config, store, username) {
       const [command, recipient] = address.toLowerCase().split("@");
       if (recipient && recipient !== username.toLowerCase()) return;
       const page = (command === "start" ? startScreens.get(payload) : undefined) ?? commandScreens.get(command);
-      result = page ? navigate(page, context) : showPage("help", context);
+      if (command === "poll_set") result = setPoll(text.slice(address.length + 1).trim(), context);
+      else result = page ? navigate(page, context) : showPage("help", context);
     } else {
       result = consumeText(message, update.update_id, context);
       if (!result && store.draft(user) && !text) {
@@ -98,6 +105,8 @@ async function runBot(api, config, store, signal, log = console) {
   let username;
   let registered = false;
   let delay = 1000;
+  const allowedUpdates = ["message", "callback_query"];
+  if (config.modChatId) allowedUpdates.push("chat_join_request");
   while (!signal.aborted) {
     try {
       if (!username) {
@@ -105,7 +114,7 @@ async function runBot(api, config, store, signal, log = console) {
         username = bot.username;
       }
       const updates = await api("getUpdates", {
-        offset, timeout: registered ? 25 : 1, allowed_updates: ["message", "callback_query"]
+        offset, timeout: registered ? 25 : 1, allowed_updates: allowedUpdates
       });
       if (!registered && !signal.aborted) {
         await api("setMyCommands", { commands: botCommands, scope: { type: "all_private_chats" } });
@@ -153,6 +162,10 @@ function readConfig(env) {
     throw new Error("Укажи в TELEGRAM_ADMIN_IDS числовые Telegram ID через запятую.");
   }
   const adminIds = new Set(ids.map(Number));
+  const modChat = env.TELEGRAM_MOD_CHAT_ID?.trim();
+  if (modChat && (!/^-[1-9]\d*$/.test(modChat) || !Number.isSafeInteger(Number(modChat)))) {
+    throw new Error("Укажи отрицательный ID группы в TELEGRAM_MOD_CHAT_ID. Его можно узнать командой /chatid.");
+  }
   const timeZone = env.TELEGRAM_TIME_ZONE?.trim() || "Asia/Yekaterinburg";
   try {
     new Intl.DateTimeFormat("ru", { timeZone });
@@ -165,9 +178,10 @@ function readConfig(env) {
     throw new Error("Для локального API укажи TELEGRAM_API_PORT от 1 до 65535 и адрес TELEGRAM_WEB_APP_URL.");
   }
   return {
-    token, contact, adminIds, timeZone,
+    token, contact, adminIds, timeZone, modChatId: modChat ? Number(modChat) : undefined,
     databasePath: env.TELEGRAM_DB_PATH?.trim() ? resolve(env.TELEGRAM_DB_PATH.trim()) : join(__dirname, "..", "data", "fox.sqlite"),
     webAppUrl, apiPort: port ? Number(port) : undefined,
+    publicProxy: publicProxyConfig(env.TELEGRAM_PUBLIC_API_IP?.trim(), Number(port)),
     rulesUrl: httpsSetting(env, "TELEGRAM_RULES_URL"),
     chatUrl: httpsSetting(env, "TELEGRAM_CHAT_URL")
   };
@@ -191,13 +205,16 @@ async function main() {
   process.once("SIGINT", () => stop.abort());
   process.once("SIGTERM", () => stop.abort());
   let server;
+  let stopProxy;
   try {
     if (config.apiPort) {
       server = await startMiniAppApi(config, store);
       console.info(`API Mini App слушает http://127.0.0.1:${config.apiPort}.`);
+      if (config.publicProxy) stopProxy = startPublicProxy(config);
     }
     await runBot(createApi(config.token, stop.signal), config, store, stop.signal);
   } finally {
+    if (stopProxy) await stopProxy();
     if (server) {
       const closed = new Promise(resolve => server.close(resolve));
       server.closeAllConnections();

@@ -1,12 +1,31 @@
 "use strict";
 
-const { createHmac, timingSafeEqual } = require("node:crypto");
+const { createHmac, createPublicKey, timingSafeEqual } = require("node:crypto");
 const { createServer } = require("node:http");
+const { isIP } = require("node:net");
 const { materials } = require("../docs/content.js");
+const { validLaunch } = require("./public-proxy.cjs");
 
 const articleIds = new Set(materials.map(item => item.id));
 const path = "/api/v1/bookmarks";
+const profilePath = "/api/v1/profile";
 const sessionLifetime = 3600;
+
+function requestLimit(max, maxClients) {
+  let minute;
+  const counts = new Map();
+  return client => {
+    const current = Math.floor(Date.now() / 60000);
+    if (minute !== current) {
+      minute = current;
+      counts.clear();
+    }
+    const count = counts.get(client);
+    if ((count === undefined && counts.size >= maxClients) || count >= max) return false;
+    counts.set(client, (count ?? 0) + 1);
+    return true;
+  };
+}
 
 function miniAppUser(raw, secret, now = Math.floor(Date.now() / 1000)) {
   if (typeof raw !== "string" || raw.length > 8192) return undefined;
@@ -33,15 +52,29 @@ function miniAppUser(raw, secret, now = Math.floor(Date.now() / 1000)) {
 function miniAppHandler(config, store) {
   const origin = new URL(config.webAppUrl).origin;
   const secret = createHmac("sha256", "WebAppData").update(config.token).digest();
+  const publicKey = config.publicProxy && createPublicKey(config.publicProxy.launchKey);
+  const allowClient = requestLimit(120, 4096);
+  const allowUser = requestLimit(60, 4096);
 
   return (request, response) => {
+    if (request.url === "/healthz" && ["GET", "HEAD"].includes(request.method)) {
+      response.writeHead(200, {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json; charset=utf-8"
+      });
+      return response.end(request.method === "HEAD" ? undefined : JSON.stringify({ ok: true }));
+    }
+
     const send = (status, body) => {
       response.writeHead(status, {
         "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        ...(status === 429 && { "Retry-After": "60" }),
         ...(request.headers.origin === origin && { "Access-Control-Allow-Origin": origin }),
         ...(request.method === "OPTIONS" && {
           "Access-Control-Allow-Methods": "GET, PUT, DELETE",
-          "Access-Control-Allow-Headers": "Authorization",
+          "Access-Control-Allow-Headers": publicKey ? "Authorization, X-Fox-Launch" : "Authorization",
+          "Access-Control-Max-Age": "300",
           Vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
         }),
         ...(request.method !== "OPTIONS" && { Vary: "Origin" }),
@@ -53,10 +86,14 @@ function miniAppHandler(config, store) {
     if (request.headers.origin !== origin) return send(403, { error: "origin" });
     const url = request.url;
     const article = url.startsWith(`${path}/`) ? url.slice(path.length + 1) : undefined;
-    if (url !== path && !articleIds.has(article)) return send(404, { error: "not_found" });
+    if (url !== path && url !== profilePath && !articleIds.has(article)) return send(404, { error: "not_found" });
+    const clientIp = request.headers["x-fox-client-ip"];
+    if (publicKey && !allowClient(typeof clientIp === "string" && isIP(clientIp) ? clientIp : request.socket?.remoteAddress)) {
+      return send(429, { error: "rate_limit" });
+    }
     if (request.method === "OPTIONS") return send(204);
 
-    const read = url === path && request.method === "GET";
+    const read = (url === path || url === profilePath) && request.method === "GET";
     const add = article && request.method === "PUT";
     const remove = article && request.method === "DELETE";
     if (!read && !add && !remove) return send(405, { error: "method" });
@@ -66,7 +103,12 @@ function miniAppHandler(config, store) {
     const authorization = request.headers.authorization;
     const user = authorization?.startsWith("tma ") ? miniAppUser(authorization.slice(4), secret) : undefined;
     if (!user) return send(401, { error: "telegram_session" });
+    if (publicKey && !validLaunch(request.headers["x-fox-launch"], user, config.publicProxy.ip, publicKey)) {
+      return send(401, { error: "telegram_session" });
+    }
+    if (publicKey && !allowUser(user)) return send(429, { error: "rate_limit" });
     try {
+      if (url === profilePath) return send(200, { profile: store.profile(user) });
       if (add) store.join(user);
       if (add || remove) store.saveArticle(user, article, Boolean(add));
       return send(200, { saves: store.bookmarks(user).filter(id => articleIds.has(id)) });

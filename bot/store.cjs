@@ -8,7 +8,7 @@ function openStore(filename) {
   try {
     db.exec("PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const { user_version: version } = db.prepare("PRAGMA user_version").get();
-    if (version > 1) throw new Error("База создана более новой версией Лиса.");
+    if (version > 2) throw new Error("База создана более новой версией Лиса.");
     if (!version) db.exec(`
       BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS users (
@@ -55,6 +55,60 @@ function openStore(filename) {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS suggestions_by_status ON suggestions(reviewed_at, id);
       PRAGMA user_version = 1;
+      COMMIT;
+    `);
+    if (version < 2) db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE IF NOT EXISTS poll_votes (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        day TEXT NOT NULL,
+        choice INTEGER NOT NULL CHECK (choice BETWEEN 0 AND 2),
+        PRIMARY KEY (user_id, day)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS poll_votes_by_day ON poll_votes(day, choice);
+      CREATE TABLE IF NOT EXISTS daily_polls (
+        day TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        choices TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS moderation_settings (
+        chat_id INTEGER PRIMARY KEY,
+        rules_url TEXT,
+        revision INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS rule_acceptance (
+        chat_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        revision INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, user_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS join_requests (
+        chat_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        user_chat_id INTEGER NOT NULL,
+        requested_at INTEGER NOT NULL,
+        revision INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, user_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS moderation_exemptions (
+        chat_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, user_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS moderation_actions (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        target_id INTEGER NOT NULL,
+        moderator_id INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, message_id)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS moderation_actions_by_target
+        ON moderation_actions(chat_id, target_id, action);
+      PRAGMA user_version = 2;
       COMMIT;
     `);
   } catch (error) {
@@ -173,6 +227,77 @@ function openStore(filename) {
     cancelEvent(id) {
       const now = Date.now();
       run("UPDATE events SET cancelled_at = ? WHERE id = ? AND cancelled_at IS NULL AND starts_at > ?", now, id, now);
+    },
+    dailyPoll(day) {
+      return get("SELECT revision, title, choices FROM daily_polls WHERE day = ?", day);
+    },
+    setDailyPoll(day, title, choices) {
+      const result = run(`INSERT INTO daily_polls
+        SELECT ?, 1, ?, ? WHERE NOT EXISTS (SELECT 1 FROM poll_votes WHERE day = ?)
+        ON CONFLICT(day) DO UPDATE SET revision = revision + 1, title = excluded.title, choices = excluded.choices`,
+        day, title, JSON.stringify(choices), day);
+      return result.changes > 0;
+    },
+    vote(user, day, choice) {
+      run(`INSERT INTO poll_votes VALUES (?, ?, ?) ON CONFLICT(user_id, day) DO UPDATE SET choice = excluded.choice`, user, day, choice);
+    },
+    poll(user, day) {
+      return {
+        choice: get("SELECT choice FROM poll_votes WHERE user_id = ? AND day = ?", user, day)?.choice ?? null,
+        counts: all("SELECT choice, COUNT(*) AS votes FROM poll_votes WHERE day = ? GROUP BY choice", day)
+      };
+    },
+    profile(user) {
+      return get(`SELECT
+        (SELECT COUNT(*) FROM onboarding WHERE user_id = ?) AS steps,
+        (SELECT COUNT(*) FROM poll_votes WHERE user_id = ?) AS polls,
+        (SELECT COUNT(*) FROM bookmarks WHERE user_id = ?) AS bookmarks,
+        (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id = r.event_id
+          WHERE r.user_id = ? AND e.cancelled_at IS NULL AND e.starts_at > ?) AS meetings`,
+        user, user, user, user, Date.now());
+    },
+    modSettings(chat) {
+      return get("SELECT rules_url, revision FROM moderation_settings WHERE chat_id = ?", chat);
+    },
+    setRules(chat, url) {
+      run(`INSERT INTO moderation_settings VALUES (?, ?, 1) ON CONFLICT(chat_id) DO
+        UPDATE SET rules_url = excluded.rules_url, revision = revision + 1`, chat, url);
+    },
+    exempt(chat, user) {
+      return Boolean(get("SELECT 1 FROM moderation_exemptions WHERE chat_id = ? AND user_id = ?", chat, user));
+    },
+    setExempt(chat, user, enabled) {
+      if (enabled) run("INSERT OR IGNORE INTO moderation_exemptions VALUES (?, ?)", chat, user);
+      else run("DELETE FROM moderation_exemptions WHERE chat_id = ? AND user_id = ?", chat, user);
+    },
+    accepted(chat, user, revision) {
+      return Boolean(get("SELECT 1 FROM rule_acceptance WHERE chat_id = ? AND user_id = ? AND revision = ?", chat, user, revision));
+    },
+    acceptRules(chat, user, revision) {
+      run(`INSERT INTO rule_acceptance VALUES (?, ?, ?) ON CONFLICT(chat_id, user_id)
+        DO UPDATE SET revision = excluded.revision`, chat, user, revision);
+    },
+    setJoinRequest(chat, user, userChat, date, revision) {
+      run(`INSERT INTO join_requests VALUES (?, ?, ?, ?, ?) ON CONFLICT(chat_id, user_id)
+        DO UPDATE SET user_chat_id = excluded.user_chat_id, requested_at = excluded.requested_at,
+          revision = excluded.revision WHERE excluded.requested_at >= requested_at`, chat, user, userChat, date, revision);
+    },
+    joinRequest(chat, user) {
+      return get("SELECT * FROM join_requests WHERE chat_id = ? AND user_id = ?", chat, user);
+    },
+    clearJoinRequest(chat, user) {
+      run("DELETE FROM join_requests WHERE chat_id = ? AND user_id = ?", chat, user);
+    },
+    modAction(chat, message) {
+      return get("SELECT action FROM moderation_actions WHERE chat_id = ? AND message_id = ?", chat, message);
+    },
+    recordModAction(chat, message, target, moderator, action, reason) {
+      run("INSERT OR IGNORE INTO moderation_actions VALUES (?, ?, ?, ?, ?, ?, ?)",
+        chat, message, target, moderator, action, reason, Date.now());
+    },
+    warns(chat, user) {
+      return get(`SELECT COALESCE(SUM(CASE action WHEN 'warn' THEN 1 ELSE -1 END), 0) AS total
+        FROM moderation_actions WHERE chat_id = ? AND target_id = ? AND action IN ('warn', 'unwarn')`, chat, user).total;
     },
     stats(stepCount) {
       return get(`SELECT

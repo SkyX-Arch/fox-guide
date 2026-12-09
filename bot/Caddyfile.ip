@@ -1,0 +1,36 @@
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+	https_port 8443
+	default_sni {$FOX_PUBLIC_IP}
+	servers {
+		protocols h1 h2
+		max_header_size 12KiB
+		timeouts {
+			read_header 5s
+			read_body 5s
+			write 15s
+			idle 30s
+		}
+	}
+}
+
+https://{$FOX_PUBLIC_IP} {
+	tls {
+		issuer acme {$FOX_ACME_DIRECTORY:https://acme-v02.api.letsencrypt.org/directory} {
+			profile shortlived
+			disable_http_challenge
+		}
+	}
+
+	@api path /api/v1/profile /api/v1/bookmarks /api/v1/bookmarks/*
+	handle @api {
+		reverse_proxy 127.0.0.1:{$FOX_API_PORT} {
+			header_up X-Fox-Client-IP {remote_host}
+		}
+	}
+	handle {
+		respond 404
+	}
+}

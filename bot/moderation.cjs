@@ -1,0 +1,220 @@
+"use strict";
+
+const sanctions = new Set(["warn", "warns", "unwarn", "mute", "unmute", "ban", "unban", "kick", "modexempt", "modunexempt"]);
+const settingsCommands = new Set(["chatid", "modsettings", "modrules", "modinvite", "modpoll"]);
+const groupTypes = new Set(["group", "supergroup"]);
+const permissions = [
+  "can_send_messages", "can_send_audios", "can_send_documents", "can_send_photos",
+  "can_send_videos", "can_send_video_notes", "can_send_voice_notes", "can_send_polls",
+  "can_send_other_messages", "can_add_web_page_previews", "can_react_to_messages",
+  "can_change_info", "can_invite_users", "can_pin_messages", "can_manage_topics", "can_edit_tag"
+];
+
+const isAdmin = member => ["creator", "administrator"].includes(member?.status);
+const can = (member, permission) => member.status === "creator" || Boolean(member[permission]);
+const unixNow = () => Math.floor(Date.now() / 1000);
+
+function rulesUrl(text) {
+  const url = URL.parse(text);
+  return url?.protocol === "https:" && !url.username && !url.password && text.length <= 512 ? url.href : null;
+}
+
+async function sendRules(request, rules, api) {
+  await api("sendMessage", {
+    chat_id: request.user_chat_id,
+    text: "Перед вступлением прочитай правила сообщества и подтверди, что согласен с ними.",
+    link_preview_options: { is_disabled: true },
+    reply_markup: { inline_keyboard: [
+      [{ text: "Читать правила", url: rules.rules_url }],
+      [{ text: "Я согласен", callback_data: `gate:${request.chat.id}:${request.date}:${rules.revision}` }]
+    ] }
+  });
+}
+
+async function handleJoin(request, api, config, store) {
+  const chat = request.chat.id;
+  if (chat !== config.modChatId || request.from.is_bot) return;
+  if (request.query_id) {
+    await api("answerChatJoinRequestQuery", { chat_join_request_query_id: request.query_id, result: "queue" });
+    return;
+  }
+  const rules = store.modSettings(chat);
+  if (!rules?.rules_url) return;
+
+  const user = request.from.id;
+  if (store.exempt(chat, user) || store.accepted(chat, user, rules.revision)) {
+    await api("approveChatJoinRequest", { chat_id: chat, user_id: user });
+    store.clearJoinRequest(chat, user);
+    return;
+  }
+  if (unixNow() - request.date >= 290) return;
+  store.setJoinRequest(chat, user, request.user_chat_id, request.date, rules.revision);
+  await sendRules(request, rules, api);
+}
+
+async function handleConsent(callback, api, config, store) {
+  const match = callback.data.match(/^gate:(-\d+):(\d+):(\d+)$/);
+  const [, id, date, revision] = match ?? [];
+  const chat = Number(id);
+  const user = callback.from?.id;
+  const reply = (text, show_alert) => api("answerCallbackQuery", { callback_query_id: callback.id, text, show_alert });
+
+  if (chat !== config.modChatId || !callback.message?.chat || !Number.isSafeInteger(user)) {
+    return reply("Эта кнопка больше не действует.", true);
+  }
+  const pending = store.joinRequest(chat, user);
+  const rules = store.modSettings(chat);
+  if (!pending || pending.user_chat_id !== callback.message.chat.id || pending.requested_at !== Number(date) ||
+      pending.revision !== Number(revision) || !rules?.rules_url || rules.revision !== Number(revision)) {
+    return reply("Открой актуальное сообщение о вступлении или обратись к команде.", true);
+  }
+  store.acceptRules(chat, user, rules.revision);
+  try {
+    await api("approveChatJoinRequest", { chat_id: chat, user_id: user });
+  } catch (error) {
+    if (![400, 403].includes(error.code)) throw error;
+    return reply("Согласие сохранено. Допуск в чат проверит команда.", true);
+  }
+  store.clearJoinRequest(chat, user);
+  await reply("Правила приняты. Добро пожаловать!");
+  await api("editMessageText", {
+    chat_id: pending.user_chat_id,
+    message_id: callback.message.message_id,
+    text: "Правила приняты. Добро пожаловать в сообщество!"
+  });
+}
+
+function targetFrom(message, argument) {
+  const reply = message.reply_to_message;
+  if (reply && !reply.sender_chat && Number.isSafeInteger(reply.from?.id)) {
+    return { user: reply.from.id, remainder: argument };
+  }
+  const [id] = argument.split(/\s+/, 1);
+  const number = Number(id);
+  return /^\d+$/.test(id) && Number.isSafeInteger(number) && number > 0
+    ? { user: number, remainder: argument.slice(id.length).trim() }
+    : {};
+}
+
+async function applyGroupAction(command, target, payload, api) {
+  if (command === "ban") await api("banChatMember", payload);
+  if (command === "kick") await api("banChatMember", { ...payload, until_date: unixNow() + 60 });
+  if (command === "unban") await api("unbanChatMember", { ...payload, only_if_banned: true });
+  if (command === "mute" || command === "unmute") {
+    const lift = command === "unmute";
+    await api("restrictChatMember", {
+      ...payload,
+      permissions: Object.fromEntries(permissions.map(name => [name, lift])),
+      use_independent_chat_permissions: true,
+      ...(lift ? {} : { until_date: unixNow() + target.minutes * 60 })
+    });
+  }
+}
+
+async function groupCommand(message, api, config, store, username) {
+  if (!groupTypes.has(message.chat?.type) || !message.text?.startsWith("/") ||
+      message.sender_chat || !Number.isSafeInteger(message.from?.id)) return;
+  const match = message.text.match(/^\/([a-z_]+)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
+  if (!match) return;
+  const command = match[1].toLowerCase();
+  if (match[2] && match[2].toLowerCase() !== username.toLowerCase()) return;
+  if (!settingsCommands.has(command) && !sanctions.has(command)) return;
+
+  const chat = message.chat.id;
+  const admin = message.from.id;
+  if (command !== "chatid" && chat !== config.modChatId) return;
+  const say = (text, buttons) => api("sendMessage", {
+    chat_id: chat, text,
+    ...(buttons && { reply_markup: { inline_keyboard: buttons } }),
+    ...(message.is_topic_message ? { message_thread_id: message.message_thread_id } : {}),
+    link_preview_options: { is_disabled: true }
+  });
+
+  try {
+    const actor = await api("getChatMember", { chat_id: chat, user_id: admin });
+    if (!isAdmin(actor)) return;
+    if (command === "chatid") return say(`ID этого чата: ${chat}`);
+    if (command === "modpoll") {
+      return say("Опрос дня открыт. Выбери вариант в личном чате с Лисом.", [[
+        { text: "Проголосовать", url: `https://t.me/${username}?start=poll` }
+      ]]);
+    }
+    const managesRules = settingsCommands.has(command) || ["modexempt", "modunexempt"].includes(command);
+    if (!can(actor, managesRules ? "can_invite_users" : "can_restrict_members")) {
+      return say("Для этой команды нужны соответствующие права администратора Telegram.");
+    }
+
+    const argument = match[3]?.trim() ?? "";
+    const rules = store.modSettings(chat);
+    if (command === "modsettings") {
+      return say([
+        `Допуск по правилам: ${rules?.rules_url ? `включён · версия ${rules.revision}` : "выключен"}`,
+        "Настройка: /modrules <HTTPS-ссылка> · /modrules off · /modinvite",
+        "Санкции: /warn · /warns · /unwarn · /mute <минуты> · /unmute · /ban · /unban · /kick",
+        "Интерактив: /modpoll",
+        "Исключения из допуска: /modexempt · /modunexempt",
+        "Для санкции укажи числовой ID или ответь на сообщение участника."
+      ].join("\n"));
+    }
+    if (command === "modrules") {
+      const url = argument === "off" ? null : rulesUrl(argument);
+      if (argument !== "off" && !url) return say("Используй /modrules <HTTPS-ссылка> или /modrules off.");
+      if (rules?.rules_url !== url) store.setRules(chat, url);
+      return say(url ? "Допуск включён. Через /modinvite можно создать приглашение с заявкой." : "Допуск по правилам выключен. Открытые заявки доступны команде.");
+    }
+    if (command === "modinvite") {
+      if (!rules?.rules_url) return say("Сначала настрой правила через /modrules.");
+      const invite = await api("createChatInviteLink", { chat_id: chat, name: "Лис · допуск", creates_join_request: true });
+      try {
+        await api("sendMessage", { chat_id: admin, text: `Ссылка для приглашения с заявкой:\n${invite.invite_link}` });
+      } catch (error) {
+        await api("revokeChatInviteLink", { chat_id: chat, invite_link: invite.invite_link });
+        throw error;
+      }
+      return say("Ссылка с заявкой отправлена тебе в личный чат.");
+    }
+
+    const target = targetFrom(message, argument);
+    if (!target.user) return say("Ответь на сообщение участника или укажи его числовой ID.");
+    if (command === "warns") return say(`Предупреждений у ${target.user}: ${store.warns(chat, target.user)}.`);
+    const member = await api("getChatMember", { chat_id: chat, user_id: target.user });
+    if (isAdmin(member) || member.user?.is_bot) return say("Эта команда применяется только к обычным участникам.");
+
+    if (command === "modexempt" || command === "modunexempt") {
+      store.setExempt(chat, target.user, command === "modexempt");
+      return say(command === "modexempt" ? "Участник добавлен в исключения допуска." : "Исключение из допуска снято.");
+    }
+    if (store.modAction(chat, message.message_id)) return;
+    if (command === "unwarn" && !store.warns(chat, target.user)) return say("У участника нет предупреждений.");
+    if (["mute", "unmute", "kick"].includes(command) && message.chat.type !== "supergroup") {
+      return say("Эта команда доступна в супергруппе.");
+    }
+
+    if (command === "mute") {
+      const [duration] = target.remainder.split(/\s+/, 1);
+      target.minutes = Number(duration);
+      if (!/^\d+$/.test(duration) || target.minutes < 1 || target.minutes > 10080) {
+        return say("Укажи длительность мута от 1 до 10 080 минут.");
+      }
+      target.remainder = target.remainder.slice(duration.length).trim();
+    }
+    if (command === "kick" && !["member", "restricted"].includes(member.status)) {
+      return say("Исключить можно только участника группы.");
+    }
+    if (command === "unmute" && member.status !== "restricted") return say("У участника нет индивидуальных ограничений.");
+    await applyGroupAction(command, target, { chat_id: chat, user_id: target.user }, api);
+    store.recordModAction(chat, message.message_id, target.user, admin, command, target.remainder.slice(0, 500));
+    if (command === "warn") return say(`Предупреждение записано. Всего у ${target.user}: ${store.warns(chat, target.user)}.`);
+    if (command === "unwarn") return say(`Одно предупреждение снято. Осталось: ${store.warns(chat, target.user)}.`);
+    const status = {
+      mute: `Мут на ${target.minutes} мин.`, unmute: "Ограничения сняты.", ban: "Участник заблокирован.",
+      unban: "Блокировка снята.", kick: "Участник исключён. Повторный вход возможен через минуту."
+    };
+    return say(status[command]);
+  } catch (error) {
+    if (![400, 403].includes(error.code)) throw error;
+    return say("Telegram отклонил запрос. Проверь права Лиса и доступность личного чата с ботом.");
+  }
+}
+
+module.exports = { groupCommand, handleJoin, handleConsent };

@@ -104,7 +104,7 @@ a:hover .arrow { transform: translateX(3px); }
 .question-card .eyebrow, .question-detail .eyebrow { color: #5b4b86; margin-top: 20px; }
 .question-card .eyebrow span { padding-inline: 2px; }
 .question-card h2 { font-size: clamp(1.68rem, 3.25vw, 2.48rem); line-height: 1.075; margin: 15px 0 22px; letter-spacing: -.045em; color: #30264f; font-weight: 750; }
-.question-card .button { margin-top: auto; }
+.question-card .link-actions { margin-top: auto; }
 .tile-icon { display: inline-grid; place-items: center; width: 42px; height: 42px; border-radius: 13px; font-size: 22px; font-weight: 650; line-height: 1; }
 .white { background: #ffffffcf; color: #5d46a3; }
 .blue { color: #305bc5; background: #e9efff; }
@@ -167,6 +167,10 @@ a:hover .arrow { transform: translateX(3px); }
 .notice { position: fixed; z-index: 4; right: 18px; bottom: 12px; max-width: min(350px, calc(100% - 36px)); padding: 12px 16px; border-radius: 11px; background: #233a72; color: white; box-shadow: 0 3px 18px #2430542e; font-size: .86rem; }
 .notice:empty { display: none; }
 .copy-buffer { position: fixed; left: -1000px; top: 0; }
+.profile-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 0 0 20px; }
+.profile-stats div { background: white; border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
+.profile-stats dt { color: var(--muted); font-size: .88rem; }
+.profile-stats dd { margin: 6px 0 0; font-size: 1.65rem; font-weight: 750; }
 
 @media (max-width: 950px) {
   .hero-copy { padding-left: 28px; width: 65%; }
