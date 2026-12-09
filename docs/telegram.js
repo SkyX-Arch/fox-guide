@@ -10,6 +10,9 @@ function botLink(action = "") {
 
 async function telegramApp() {
   const sdk = window.Telegram?.WebApp ?? await loadTelegramSdk();
+  if (sdk?.isVersionAtLeast?.("6.1")) sdk.setBackgroundColor?.("#0d1423");
+  if (sdk?.isVersionAtLeast?.("6.9")) sdk.setHeaderColor?.("#0d1423");
+  if (sdk?.isVersionAtLeast?.("7.10")) sdk.setBottomBarColor?.("#0d1423");
   sdk?.ready();
   return sdk;
 }
