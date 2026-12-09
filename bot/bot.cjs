@@ -1,0 +1,216 @@
+"use strict";
+
+const { setTimeout: sleep } = require("node:timers/promises");
+const { mkdirSync } = require("node:fs");
+const { dirname, join, resolve } = require("node:path");
+const { openStore } = require("./store.cjs");
+const { botCommands, commandScreens, consumeText, showPage } = require("./guide.cjs");
+const { startMiniAppApi } = require("./mini-app.cjs");
+
+async function handleUpdate(update, api, config, store, username) {
+  const callback = update.callback_query;
+  const message = callback?.message ?? update.message;
+  const user = (callback?.from ?? message?.from)?.id;
+  if (message?.chat?.type !== "private" || !Number.isSafeInteger(user) || user !== message.chat.id) return;
+
+  const context = { user, store, config, admin: config.adminIds.has(user) };
+  let result;
+  if (callback) {
+    try {
+      await api("answerCallbackQuery", { callback_query_id: callback.id });
+    } catch (error) {
+      if (error.code !== 400) throw error;
+    }
+    if (!message.date || typeof callback.data !== "string") return;
+    result = navigate(callback.data, context);
+  } else {
+    const text = message.text?.trim();
+    if (text?.startsWith("/")) {
+      const [command, recipient] = text.slice(1).split(/\s+/, 1)[0].toLowerCase().split("@");
+      if (recipient && recipient !== username.toLowerCase()) return;
+      const page = commandScreens.get(command);
+      result = page ? navigate(page, context) : showPage("help", context);
+    } else {
+      result = consumeText(message, update.update_id, context);
+      if (!result && store.draft(user) && !text) {
+        result = { text: "Пришли текст одним сообщением или отправь /cancel.", rows: [] };
+      }
+    }
+  }
+  if (!result) return;
+
+  const { text, rows } = result;
+  const response = {
+    chat_id: message.chat.id,
+    text,
+    link_preview_options: { is_disabled: true },
+    reply_markup: { inline_keyboard: rows }
+  };
+  if (!callback) {
+    await api("sendMessage", response);
+    return;
+  }
+  try {
+    await api("editMessageText", { ...response, message_id: message.message_id });
+  } catch (error) {
+    if (error.code === 400 && error.description?.includes("message is not modified")) return;
+    throw error;
+  }
+}
+
+function navigate(page, context) {
+  if (!["event_begin", "suggest_begin", "draft_cancel"].includes(page)) context.store.cancelDraft(context.user);
+  return showPage(page, context);
+}
+
+class ApiError extends Error {
+  constructor(code, response) {
+    super(`Telegram Bot API (${code})`);
+    this.code = code;
+    this.description = response?.description;
+    this.retryAfter = response?.parameters?.retry_after;
+  }
+}
+
+function createApi(token, signal) {
+  return async (method, params = {}) => {
+    let response;
+    try {
+      response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params),
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(40000)])
+      });
+    } catch {
+      throw new ApiError(503);
+    }
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.ok) throw new ApiError(data?.error_code ?? (response.ok ? 502 : response.status), data);
+    return data.result;
+  };
+}
+
+async function runBot(api, config, store, signal, log = console) {
+  let offset;
+  let username;
+  let registered = false;
+  let delay = 1000;
+  while (!signal.aborted) {
+    try {
+      if (!username) {
+        const bot = await api("getMe");
+        username = bot.username;
+      }
+      const updates = await api("getUpdates", {
+        offset, timeout: registered ? 25 : 1, allowed_updates: ["message", "callback_query"]
+      });
+      if (!registered && !signal.aborted) {
+        await api("setMyCommands", { commands: botCommands, scope: { type: "all_private_chats" } });
+        registered = true;
+        log.info(`Лис запущен. Открой @${username} в Telegram и отправь /start.`);
+      }
+      for (const update of updates) {
+        if (signal.aborted) break;
+        try {
+          await handleUpdate(update, api, config, store, username);
+        } catch (error) {
+          if (![400, 403].includes(error.code)) throw error;
+          log.warn(`Telegram отклонил ответ на обновление ${update.update_id} (${error.code}).`);
+        }
+        offset = update.update_id + 1;
+      }
+      delay = 1000;
+    } catch (error) {
+      if (signal.aborted) return;
+      if ([401, 404].includes(error.code)) throw new Error("Telegram не принял токен. Проверь TELEGRAM_BOT_TOKEN.");
+      if (error.code === 409) throw new Error("Telegram сообщил о конфликте. Проверь, не запущен ли второй процесс и не настроен ли webhook для этого бота.");
+      if (error.code >= 400 && error.code < 500 && error.code !== 429) throw error;
+      if (!Number.isInteger(error.code)) throw error;
+      const wait = error.retryAfter > 0 ? error.retryAfter * 1000 : delay;
+      log.warn(`Сбой связи с Telegram. Повтор через ${Math.ceil(wait / 1000)} с.`);
+      await sleep(wait, undefined, { signal }).catch(error => {
+        if (error.name !== "AbortError") throw error;
+      });
+      delay = Math.min(delay * 2, 30000);
+    }
+  }
+}
+
+function readConfig(env) {
+  const token = env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!/^\d+:[A-Za-z0-9_-]+$/.test(token ?? "")) {
+    throw new Error("Укажи токен от @BotFather в TELEGRAM_BOT_TOKEN.");
+  }
+  const contact = env.TELEGRAM_CONTACT?.trim().replace(/^@/, "");
+  if (contact && !/^[A-Za-z0-9_]{5,32}$/.test(contact)) {
+    throw new Error("Укажи в TELEGRAM_CONTACT имя пользователя Telegram.");
+  }
+  const ids = (env.TELEGRAM_ADMIN_IDS ?? "").split(",").map(value => value.trim()).filter(Boolean);
+  if (ids.some(id => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))) {
+    throw new Error("Укажи в TELEGRAM_ADMIN_IDS числовые Telegram ID через запятую.");
+  }
+  const adminIds = new Set(ids.map(Number));
+  const timeZone = env.TELEGRAM_TIME_ZONE?.trim() || "Asia/Yekaterinburg";
+  try {
+    new Intl.DateTimeFormat("ru", { timeZone });
+  } catch {
+    throw new Error("Проверь часовой пояс в TELEGRAM_TIME_ZONE, например Asia/Yekaterinburg.");
+  }
+  const webAppUrl = httpsSetting(env, "TELEGRAM_WEB_APP_URL");
+  const port = env.TELEGRAM_API_PORT?.trim();
+  if (port && (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535 || !webAppUrl)) {
+    throw new Error("Для локального API укажи TELEGRAM_API_PORT от 1 до 65535 и адрес TELEGRAM_WEB_APP_URL.");
+  }
+  return {
+    token, contact, adminIds, timeZone,
+    databasePath: env.TELEGRAM_DB_PATH?.trim() ? resolve(env.TELEGRAM_DB_PATH.trim()) : join(__dirname, "..", "data", "fox.sqlite"),
+    webAppUrl, apiPort: port ? Number(port) : undefined,
+    rulesUrl: httpsSetting(env, "TELEGRAM_RULES_URL"),
+    chatUrl: httpsSetting(env, "TELEGRAM_CHAT_URL")
+  };
+}
+
+function httpsSetting(env, name) {
+  const value = env[name]?.trim();
+  if (!value) return undefined;
+  const url = URL.parse(value);
+  if (url?.protocol !== "https:" || url.username || url.password || value.length > 512) {
+    throw new Error(`Укажи в ${name} HTTPS-адрес длиной до 512 символов.`);
+  }
+  return value;
+}
+
+async function main() {
+  const config = readConfig(process.env);
+  mkdirSync(dirname(config.databasePath), { recursive: true, mode: 0o700 });
+  const store = openStore(config.databasePath);
+  const stop = new AbortController();
+  process.once("SIGINT", () => stop.abort());
+  process.once("SIGTERM", () => stop.abort());
+  let server;
+  try {
+    if (config.apiPort) {
+      server = await startMiniAppApi(config, store);
+      console.info(`API Mini App слушает http://127.0.0.1:${config.apiPort}.`);
+    }
+    await runBot(createApi(config.token, stop.signal), config, store, stop.signal);
+  } finally {
+    if (server) {
+      const closed = new Promise(resolve => server.close(resolve));
+      server.closeAllConnections();
+      await closed;
+    }
+    store.close();
+  }
+}
+
+if (require.main === module) {
+  main().catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { handleUpdate, runBot, readConfig };

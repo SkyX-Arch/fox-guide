@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f8f9fd">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self'; connect-src https:; form-action 'none'; base-uri 'none'">
+  <title>Лис-проводник · В своей шкуре</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="config.js"></script>
+  <script defer src="telegram.js"></script>
+  <script defer src="content.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">К содержанию</a>
+  <header class="header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#home" aria-label="В своей шкуре — главная">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <strong>В своей шкуре</strong>
+      </a>
+      <nav aria-label="Основное меню">
+        <a href="#home" data-nav="home">Главная</a>
+        <a href="#sections" data-nav="sections">Разделы</a>
+        <a href="#materials" data-nav="materials">Материалы</a>
+      </nav>
+      <a class="saved-link" href="#saved" data-nav="saved"><span class="bookmark" aria-hidden="true"></span><span>Сохранённое</span><span id="saved-count" hidden></span></a>
+    </div>
+  </header>
+  <main id="main" class="wrap" tabindex="-1"></main>
+  <footer class="wrap footer">
+    <span><i aria-hidden="true"></i> <span id="storage-status">Локальное демо · закладки в браузере</span>
+      <button type="button" class="chip" id="sync-retry" hidden>Повторить</button>
+    </span>
+    <div><a href="#contact">Связь с командой</a><a href="#results">Итоги теста</a></div>
+  </footer>
+  <p id="notice" class="notice" role="status"></p>
+  <noscript>Для работы лиса включи JavaScript в браузере.</noscript>
+</body>
+</html>
