@@ -1,11 +1,14 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { generateKeyPairSync } = require("node:crypto");
 const { test } = require("node:test");
 const { handleUpdate, readConfig } = require("./bot.cjs");
 const { openStore } = require("./store.cjs");
 const { teamDirectory } = require("./team.cjs");
 const { communityProgress } = require("../docs/progression.js");
+const { validLaunch } = require("./public-proxy.cjs");
+const { registerTopicCommands } = require("./topic-commands.cjs");
 
 const chat = -10012345;
 const config = readConfig({
@@ -36,8 +39,8 @@ function fixture(t, options = config) {
     return true;
   };
 
-  function send(update, team) {
-    return handleUpdate(update, api, options, store, "FoxTestBot", team);
+  function send(update, team, topicCommands) {
+    return handleUpdate(update, api, options, store, "FoxTestBot", team, topicCommands);
   }
 
   function makeText(user, text, target, group = chat, type = "supergroup") {
@@ -74,6 +77,58 @@ function fixture(t, options = config) {
     denyInviteDm: () => { deniedDm = true; }
   };
 }
+
+test("Telegram регистрирует три личные команды только в настроенной группе", async () => {
+  const calls = [];
+  let published = [{ command: "help", description: "Команды" }];
+  const api = async (method, params) => {
+    calls.push({ method, params });
+    if (method === "getMyCommands") return published;
+    published = params.commands;
+    return true;
+  };
+  const settings = { ...config, webAppUrl: "https://example.test/fox/" };
+  const log = { warn() {} };
+  assert.equal(await registerTopicCommands(api, settings, {}, log), false);
+  assert.equal(calls.length, 0);
+  assert.equal(await registerTopicCommands(api, settings, { has_main_web_app: true }, log), true);
+  assert.deepEqual(calls[1].params.scope, { type: "chat", chat_id: chat });
+  assert.deepEqual(published.filter(item => item.is_ephemeral).map(item => item.command), ["poll", "materials", "profile"]);
+  assert.equal(published.at(-1).command, "help");
+});
+
+test("участник получает подписанный переход только в личном ответе исходного топика", async t => {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const bot = fixture(t, { ...config, webAppUrl: "https://example.test/fox/",
+    publicProxy: { ip: "198.51.100.42", launchKey: privateKey } });
+  const invoke = async (text, changes = {}, enabled = true) => {
+    const update = bot.makeText(11, text);
+    Object.assign(update.message, { ephemeral_message_id: 43, message_thread_id: 44, ...changes });
+    return bot.send(update, undefined, enabled);
+  };
+  for (const [command, view] of [["poll", "polls"], ["materials", "materials"], ["profile", "profile"]]) {
+    await invoke(`/${command}@FoxTestBot`);
+    const { method, params } = bot.last();
+    assert.equal(method, "sendMessage");
+    assert.equal(params.chat_id, chat);
+    assert.equal(params.message_thread_id, 44);
+    assert.deepEqual(params.ephemeral_message_parameters, { receiver_user_id: 11 });
+    assert.deepEqual(params.reply_parameters, { ephemeral_message_id: 43 });
+    const url = new URL(params.reply_markup.inline_keyboard[0][0].url);
+    assert.equal(url.origin, "https://t.me");
+    const start = url.searchParams.get("startapp");
+    assert.match(start, /^[\w-]{1,512}$/);
+    assert.ok(start.startsWith(`${view}_`));
+    const ticket = Buffer.from(start.slice(view.length + 1), "base64url").toString();
+    assert.ok(validLaunch(ticket, 11, "198.51.100.42", publicKey));
+    assert.equal(validLaunch(ticket, 12, "198.51.100.42", publicKey), false);
+  }
+  await invoke("/poll", { ephemeral_message_id: undefined });
+  await invoke("/poll@OtherBot");
+  await invoke("/poll", { chat: { id: -555, type: "supergroup" } });
+  await invoke("/poll", {}, false);
+  assert.equal(bot.actions.length, 3);
+});
 
 test("команда открывает и закрывает опрос вручную, старые кнопки не голосуют в новом", async t => {
   const bot = fixture(t, { ...config, adminIds: new Set([99, 90]) });

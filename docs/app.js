@@ -382,8 +382,13 @@ function contact() {
     telegramButton("Открыть предложения в Telegram", "suggest"));
 }
 
+function currentRoute() {
+  const hash = location.hash.slice(1);
+  return hash && !hash.includes("=") ? hash.split("/") : [directLaunch?.view ?? "home"];
+}
+
 function render(focus = false) {
-  const [view, id] = location.hash.slice(1).split("/");
+  const [view, id] = currentRoute();
   const section = sections.find(item => item.id === id);
   const item = materials.find(material => material.id === id);
   const screens = {
@@ -463,7 +468,7 @@ async function syncBookmarks(method = "GET", id) {
     if (method !== "GET") notify(syncError);
   } finally {
     syncBusy = false;
-    if (/^#(?:saved|materials|article|profile)(?:\/|$)/.test(location.hash)) {
+    if (["saved", "materials", "article", "profile"].includes(currentRoute()[0])) {
       const focused = document.activeElement?.dataset?.save ?? id;
       render();
       if (focused && document.activeElement === document.body) {
@@ -540,7 +545,7 @@ document.querySelector(".skip").addEventListener("click", event => {
 document.querySelector("#footer-bot").href = botLink();
 window.addEventListener("hashchange", () => {
   render(true);
-  if (/^#(?:polls|home)$/.test(location.hash)) void syncPoll();
+  if (["polls", "home"].includes(currentRoute()[0])) void syncPoll();
 });
 document.querySelector("#sync-retry").addEventListener("click", () => { void syncBookmarks(); });
 document.addEventListener("visibilitychange", () => {
@@ -550,7 +555,7 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 setInterval(() => {
-  if (!document.hidden && location.hash === "#polls") void syncPoll();
+  if (!document.hidden && currentRoute()[0] === "polls") void syncPoll();
 }, 25000);
 render();
 if (connectionState === "chat" && location.protocol === "https:" && /(?:^#|&)tgWebAppData=/.test(location.hash)) {

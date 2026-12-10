@@ -1,6 +1,27 @@
 "use strict";
 
-const launchTicket = new URLSearchParams((location.hash ?? "").slice(1)).get("foxEndpoint");
+const launchFragment = new URLSearchParams((location.hash ?? "").slice(1));
+const launchQuery = new URLSearchParams(location.search);
+const launchData = new URLSearchParams(launchFragment.get("tgWebAppData") ?? launchQuery.get("tgWebAppData") ?? "");
+const directLaunch = readDirectLaunch(launchData.get("start_param") ?? launchQuery.get("tgWebAppStartParam") ??
+  launchFragment.get("tgWebAppStartParam"));
+const launchTicket = launchFragment.get("foxEndpoint") ?? directLaunch?.ticket;
+
+function decodeBase64Url(value) {
+  return atob(value.replace(/-/g, "+").replace(/_/g, "/"));
+}
+
+function readDirectLaunch(value) {
+  const match = /^(polls|materials|profile)(?:_([\w-]{1,480}))?$/.exec(value ?? "");
+  if (!match) return null;
+  try {
+    const ticket = match[2] ? decodeBase64Url(match[2]) : undefined;
+    if (ticket && !/^[\w-]{8,512}\.[\w-]{86}$/.test(ticket)) return null;
+    return { view: match[1], ticket };
+  } catch {
+    return null;
+  }
+}
 
 function botLink(action = "") {
   const url = new URL(`https://t.me/${foxConfig.botUsername}`);
@@ -96,7 +117,7 @@ async function signedApiOrigin(initData) {
   try {
     if (!/^[\w-]{8,512}\.[\w-]{86}$/.test(launchTicket)) throw new Error();
     const [body, signature] = launchTicket.split(".");
-    const fromBase64 = input => Uint8Array.from(atob(input.replace(/-/g, "+").replace(/_/g, "/")), char => char.charCodeAt(0));
+    const fromBase64 = input => Uint8Array.from(decodeBase64Url(input), char => char.charCodeAt(0));
     const bytes = fromBase64(body);
     const key = await crypto.subtle.importKey("raw", fromBase64(foxConfig.launchPublicKey), "Ed25519", false, ["verify"]);
     if (!await crypto.subtle.verify("Ed25519", key, fromBase64(signature), bytes)) throw new Error();

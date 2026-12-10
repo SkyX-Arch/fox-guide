@@ -30,13 +30,19 @@ function publicProxyConfig(ip, port) {
   }
 }
 
-function launchUrl(config, user, now = Math.floor(Date.now() / 1000)) {
-  if (!config.publicProxy) return config.webAppUrl;
+function signedLaunchTicket(config, user, now = Math.floor(Date.now() / 1000)) {
+  if (!config.publicProxy) return undefined;
   const { ip, launchKey } = config.publicProxy;
   const ticket = Buffer.from(JSON.stringify({ ip, user, exp: now + 3600 }));
   const proof = sign(null, ticket, launchKey).toString("base64url");
+  return `${ticket.toString("base64url")}.${proof}`;
+}
+
+function launchUrl(config, user, now) {
+  const ticket = signedLaunchTicket(config, user, now);
+  if (!ticket) return config.webAppUrl;
   const url = new URL(config.webAppUrl);
-  url.hash = new URLSearchParams({ foxEndpoint: `${ticket.toString("base64url")}.${proof}` }).toString();
+  url.hash = new URLSearchParams({ foxEndpoint: ticket }).toString();
   return url.href;
 }
 
@@ -89,4 +95,4 @@ function startPublicProxy(config, onExit) {
   };
 }
 
-module.exports = { launchUrl, publicProxyConfig, startPublicProxy, validLaunch };
+module.exports = { launchUrl, publicProxyConfig, signedLaunchTicket, startPublicProxy, validLaunch };

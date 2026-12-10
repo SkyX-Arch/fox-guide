@@ -14,14 +14,16 @@ const { communitySettings } = require("./settings.cjs");
 const { teamDirectory } = require("./team.cjs");
 const { acceptSharedChat, botId, chooseChat, observeManagedChats, rememberMembership } = require("./discovery.cjs");
 const { handleEditorial } = require("./editorial.cjs");
+const { registerTopicCommands, replyToTopicCommand } = require("./topic-commands.cjs");
 
-async function handleUpdate(update, api, config, store, username, team) {
+async function handleUpdate(update, api, config, store, username, team, topicCommands = false) {
   if (update.my_chat_member) return rememberMembership(update.my_chat_member, config, store);
   if (update.chat_join_request) return handleJoin(update.chat_join_request, api, config, store);
   const callback = update.callback_query;
   if (callback?.data?.startsWith("gate:")) return handleConsent(callback, api, config, store);
   const message = callback?.message ?? update.message;
   if (!callback && message?.chat?.type !== "private" && message) {
+    if (await replyToTopicCommand(message, api, config, username, topicCommands)) return;
     scoreMessage(message, config, store);
     return groupCommand(message, api, config, store, username);
   }
@@ -129,8 +131,9 @@ function createApi(token, signal) {
 
 async function runBot(api, config, store, signal, log = console) {
   let offset;
-  let username;
+  let bot;
   let registered = false;
+  let topicCommands = false;
   let delay = 1000;
   let nextPrune = 0;
   const allowedUpdates = ["message", "callback_query", "my_chat_member", "channel_post"];
@@ -144,15 +147,14 @@ async function runBot(api, config, store, signal, log = console) {
         store.pruneChatReceipts();
         nextPrune = Date.now() + 3600000;
       }
-      if (!username) {
-        const bot = await api("getMe");
-        username = bot.username;
-      }
+      if (!bot) bot = await api("getMe");
+      const { username } = bot;
       const updates = await api("getUpdates", {
         offset, timeout: registered ? 25 : 1, allowed_updates: allowedUpdates
       });
       if (!registered && !signal.aborted) {
         await api("setMyCommands", { commands: config.commandMenu ?? botCommands, scope: { type: "all_private_chats" } });
+        topicCommands = await registerTopicCommands(api, config, bot, log);
         registered = true;
         log.info(`Лис запущен. Открой @${username} в Telegram и отправь /start.`);
       }
@@ -162,7 +164,7 @@ async function runBot(api, config, store, signal, log = console) {
         try {
           team.observe(update);
           await observeChat(update.message?.chat ?? update.channel_post?.chat);
-          await handleUpdate(update, api, config, store, username, team);
+          await handleUpdate(update, api, config, store, username, team, topicCommands);
         } catch (error) {
           if (![400, 403].includes(error.code)) throw error;
           log.warn(`Telegram отклонил ответ на обновление ${update.update_id} (${error.code}).`);

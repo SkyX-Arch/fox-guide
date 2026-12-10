@@ -236,11 +236,11 @@ test("Mini App принимает подписанный адрес своего
   assert.equal(url.search, "");
   const script = readFileSync(join(__dirname, "../docs/telegram.js"), "utf8");
   const sent = [];
-  function client(hash, user) {
+  function client(hash, user, search = "") {
     const sdk = { initData: initData(user), ready() {} };
     const scope = vm.createContext({
       foxConfig: { apiOrigin: "", launchPublicKey: publicKey.export({ format: "jwk" }).x },
-      location: { protocol: "https:", hash },
+      location: { protocol: "https:", hash, search },
       window: { Telegram: { WebApp: sdk } },
       URL, URLSearchParams, AbortSignal, atob, TextDecoder, crypto: globalThis.crypto,
       fetch: async (target, options) => {
@@ -260,7 +260,11 @@ test("Mini App принимает подписанный адрес своего
   await assert.rejects(client(`${ticket}.${replacement}${signature.slice(1)}`, 11), /недействительна/);
   const expired = new URL(launchUrl(signedConfig, 11, 1));
   await assert.rejects(client(expired.hash, 11), /устарела/);
-  assert.equal(sent.length, 1);
+  const encoded = Buffer.from(new URLSearchParams(url.hash.slice(1)).get("foxEndpoint")).toString("base64url");
+  const search = `?tgWebAppStartParam=profile_${encoded}`;
+  assert.deepEqual(await (await client("#tgWebAppData=example", 11, search)).bookmarks(), [article]);
+  await assert.rejects(client("#tgWebAppData=example", 22, search), /недействительна/);
+  assert.equal(sent.length, 2);
 });
 
 test("публичный API требует обе подписи и ограничивает частоту запросов", t => {
