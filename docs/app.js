@@ -9,6 +9,7 @@ let bookmarkClient;
 let remoteSaves = [];
 let remoteProfile;
 let ineiMotion;
+let ineiWelcomed = false;
 let syncBusy = false;
 let syncError = "";
 let remotePoll;
@@ -28,8 +29,8 @@ const bookmark = '<span class="bookmark" aria-hidden="true"></span>';
 const escapeText = articleMarkdown.utils.escapeHtml;
 const mascotMoods = [
   { minimum: 0, id: "rest", title: "Спокойное настроение", line: "Я немного соскучился. Рад, что ты заглянул. Посидим вместе?" },
-  { minimum: 1, id: "hello", title: "Рад встрече", line: "Я заметил тебя сегодня в чате и захотел махнуть лапой!" },
-  { minimum: 2, id: "curious", title: "Любопытничает", line: "Я весь внимание. Что тебе сегодня больше всего запомнилось в чате?" },
+  { minimum: 1, id: "hello", title: "Рад встрече", line: "Я заметил тебя сегодня в разговоре и захотел махнуть лапой!" },
+  { minimum: 2, id: "curious", title: "Любопытничает", line: "Я навострил уши. Что тебе сегодня больше всего запомнилось?" },
   { minimum: 4, id: "playful", title: "Игривое настроение", line: "Я сегодня такой бодрый! Заглянем в опрос или ещё поболтаем?" },
   { minimum: 6, id: "cozy", title: "Уютное настроение", line: "Мне так уютно после наших разговоров. Давай немного выдохнем." }
 ];
@@ -66,19 +67,22 @@ function mascotHero() {
       </div>
       <details class="mascot-hint">
         <summary>От чего зависит моё настроение?</summary>
-        <p>Оно меняется, когда ты общаешься в чате в течение дня. А просто заглянуть ко мне можно в любое время.</p>
+        <p>Моё настроение меняется в течение дня, когда ты участвуешь в жизни сообщества. А если сегодня хочется просто почитать, я всё равно рад тебе.</p>
       </details>
       <div class="link-actions">
         <button class="button primary" type="button" data-mascot-wave>Махнуть лапой</button>
         <a class="button secondary" href="#profile">Мой профиль ${arrow}</a>
       </div>
     </div>
-    <div class="mascot-scene" aria-hidden="true">
-      <span class="mascot-ring"></span>
-      <span class="mascot-glint glint-top">✧</span>
-      <span class="mascot-glint glint-bottom">✦</span>
-      <img class="mascot-sprite" src="mascot.webp" width="1254" height="1254" alt="">
-      <canvas class="mascot-sprite" hidden></canvas>
+    <div class="mascot-scene"${ineiWelcomed ? " data-welcomed" : ""}>
+      <div class="mascot-stage" aria-hidden="true">
+        <span class="mascot-ring"></span>
+        <span class="mascot-glint glint-top">✧</span>
+        <span class="mascot-glint glint-bottom">✦</span>
+        <img class="mascot-sprite" src="mascot.webp" width="1254" height="1254" alt="">
+        <canvas class="mascot-sprite" hidden></canvas>
+      </div>
+      <p class="mascot-welcome">Привет! Давай лапу 🐾</p>
     </div>
   </section>`;
 }
@@ -445,7 +449,11 @@ function render(focus = false) {
   ineiMotion?.destroy();
   main.innerHTML = screens[current]();
   const scene = main.querySelector(".mascot-scene");
-  ineiMotion = scene ? createIneiMotion(scene) : null;
+  ineiMotion = scene ? createIneiMotion(scene, ineiWelcomed ? null : () => {
+    ineiWelcomed = true;
+    scene.classList.add("welcome-appearing");
+    scene.setAttribute("data-welcomed", "");
+  }) : null;
   if (scene) updateMascot();
   if (current === "profile") {
     showProfileIdentity(remoteProfile?.identity);

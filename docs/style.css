@@ -89,7 +89,17 @@ h1 { margin: 0; font-size: clamp(2.4rem, 4.7vw, 4.15rem); letter-spacing: -.067e
 .mascot-hint { margin: 0 0 18px; color: #bed4ff; font-size: .85rem; }
 .mascot-hint summary { width: fit-content; min-height: 24px; cursor: pointer; }
 .mascot-hint p { max-width: 42ch; margin: 6px 0 0; color: #c5d3eb; line-height: 1.5; }
-.mascot-scene { position: relative; justify-self: center; width: min(100%, 365px); aspect-ratio: 1; }
+.mascot-scene { display: grid; justify-items: center; justify-self: center; width: min(100%, 365px); }
+.mascot-stage { position: relative; width: 100%; aspect-ratio: 1; }
+.mascot-welcome { position: relative; z-index: 1; visibility: hidden; max-width: 100%; margin: -4px 0 0;
+  padding: 8px 13px; border: 1px solid #7d98cf; border-radius: 15px; background: #24395e;
+  color: #f0f5ff; font-size: .88rem; font-weight: 700; text-align: center; }
+.mascot-welcome::before { content: ""; position: absolute; top: -5px; left: calc(50% - 5px);
+  width: 9px; height: 9px; border: solid #7d98cf; border-width: 1px 0 0 1px;
+  background: inherit; transform: rotate(45deg); }
+.mascot-scene[data-welcomed] .mascot-welcome { visibility: visible; }
+.welcome-appearing .mascot-welcome { animation: mascot-welcome .28s ease-out both; }
+@keyframes mascot-welcome { from { opacity: 0; transform: translateY(6px) scale(.96); } }
 .mascot-ring { position: absolute; inset: 9%; border-radius: 50%; border: 1px solid #c1d9ff4f;
   background: radial-gradient(circle at 50% 46%, var(--mascot-light), #324e82 70%, #243860);
   box-shadow: 0 0 50px #638af233, 0 0 0 12px #9fb3e514; }
@@ -98,11 +108,11 @@ h1 { margin: 0; font-size: clamp(2.4rem, 4.7vw, 4.15rem); letter-spacing: -.067e
 .mascot-glint { position: absolute; z-index: 1; color: #dae9ff; font-size: 1.35rem; }
 .glint-top { top: 16%; right: 12%; }
 .glint-bottom { bottom: 23%; left: 10%; font-size: .85rem; }
-@keyframes mascot-breathe { 0%, 100% { transform: none; } 52% { transform: scale(1.025, 1.043); } }
-@keyframes mascot-hop { 0%, 100% { transform: none; } 20% { transform: scale(1.06, .94); } 50% { transform: translateY(-17px) rotate(4deg); } 76% { transform: scale(1.04, .97); } }
-@keyframes mascot-listen { 0%, 100% { transform: none; } 34%, 62% { transform: rotate(-8deg) translateX(-6px); } }
-@keyframes mascot-skip { 0%, 100% { transform: none; } 24% { transform: translateY(-17px) rotate(-6deg); } 46% { transform: scale(1.05, .94); } 71% { transform: translateY(-12px) rotate(6deg); } }
-@keyframes mascot-settle { 0% { transform: translateY(3px) rotate(4deg) scale(1.03, .95); } 38% { transform: rotate(-3deg) scale(.99, 1.03); } 100% { transform: none; } }
+@keyframes mascot-breathe { 0%, 100% { transform: none; } 52% { transform: scaleY(1.017); } }
+@keyframes mascot-hop { 0%, 100% { transform: none; } 20% { transform: translateY(2px); } 50% { transform: translateY(-9px) rotate(2deg); } }
+@keyframes mascot-listen { 0%, 100% { transform: none; } 34%, 62% { transform: rotate(-3deg); } }
+@keyframes mascot-skip { 0%, 100% { transform: none; } 27% { transform: translateY(-10px) rotate(-2deg); } 68% { transform: translateY(-6px) rotate(2deg); } }
+@keyframes mascot-settle { 0% { transform: rotate(2deg); } 38% { transform: rotate(-1deg); } 100% { transform: none; } }
 .button { display: inline-flex; min-height: 45px; align-items: center; justify-content: center; gap: 14px; border: 1px solid transparent; border-radius: 12px; padding: 10px 16px; font-size: .88rem; font-weight: 750; transition: background .18s ease, box-shadow .18s ease; }
 .primary { background: var(--action); color: white; box-shadow: 0 4px 13px #090f2580; }
 .primary:hover { background: #4062d3; }
