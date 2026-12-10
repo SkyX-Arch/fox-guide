@@ -1,22 +1,36 @@
 "use strict";
 
-// Eye closure (near and far), eyebrow lift, smile, and ear/tail energy.
+// Near and far eyelids, brow, mouth corners, energy, head tilt, smile art, breathing.
 const ineiExpressions = {
-  rest:    [ .10,  .10,  .00,  .00, .48],
-  hello:   [-.24, -.20,  .90,  .85, .92],
-  curious: [-.32,  .15, 1.45, -.50, .72],
-  playful: [ .90, -.12, -.35, 1.35, 1.3],
-  cozy:    [ .62,  .68, -.75,  .52, .31]
+  rest:    [ .07,  .10,  .10,  .02, .38, -.012, .00, .68],
+  hello:   [-.20, -.14,  .83,  .43, .83,  .012, .85, .90],
+  curious: [-.32,  .16, 1.35, -.26, .67, -.062, .00, .74],
+  playful: [ .24, -.25, -.18,  .75, 1.0, .046, 1.0, 1.0],
+  cozy:    [ .47,  .52, -.65,  .28, .26, -.030, .14, .56]
 };
+
+const ineiWaveDuration = 1570;
+const ineiLiftTimes = [0, 105, 212, 325, 424];
+
+function ineiEase(value) {
+  const x = Math.max(0, Math.min(1, value));
+  return x * x * (3 - 2 * x);
+}
+
+function ineiBlink(elapsed, hold) {
+  return ineiEase(elapsed / 68) * ineiEase((212 + hold - elapsed) / 123);
+}
 
 // The pivots below use the original illustration's normalized coordinates.
 const ineiFragment = `
   precision mediump float;
   varying vec2 uv;
-  uniform sampler2D seated, raised, shut, lifting;
+  uniform sampler2D seated, raised, shut, lifting, low, smiling, departed;
   uniform vec4 face;
   uniform vec4 motion;
-  uniform vec3 wave;
+  uniform vec4 detail;
+  uniform vec2 posture;
+  uniform vec2 wave;
 
   vec2 bend(vec2 p, vec2 pivot, vec2 radius, vec2 displacement) {
     float weight = 1.0 - smoothstep(0.0, 1.0, length((p - pivot) / radius));
@@ -40,11 +54,11 @@ const ineiFragment = `
     return center + (local * radius) * tilt;
   }
 
-  float blinkMask(vec2 p, vec2 center, vec2 radius) {
+  float blinkMask(vec2 p, vec2 center, vec2 radius, float amount) {
     vec2 eye = (p - center) / radius;
     float feather = 1.0 - smoothstep(.70, 1.0, length(eye));
-    float lid = mix(-.72, 1.18, motion.w) + .24 * eye.x * eye.x;
-    return feather * (1.0 - smoothstep(lid - .19, lid + .05, eye.y));
+    float lid = mix(-.72, 1.18, amount) + .24 * eye.x * eye.x;
+    return feather * smoothstep(0.0, .10, amount) * (1.0 - smoothstep(lid - .19, lid + .05, eye.y));
   }
 
   vec4 sprite(sampler2D source, vec2 p) {
@@ -52,39 +66,120 @@ const ineiFragment = `
     return texture2D(source, p) * inside;
   }
 
+  vec2 pawCoordinates(vec2 p, vec2 target, vec2 source, float angle) {
+    // All the pads move together. The transform only softens below the wrist.
+    float forearm = smoothstep(target.x - .106, target.x - .065, p.x) *
+      (1.0 - smoothstep(target.x + .067, target.x + .095, p.x)) *
+      smoothstep(target.y - .072, target.y - .057, p.y) *
+      (1.0 - smoothstep(target.y + .050, target.y + .176, p.y));
+    vec2 rigid = turn(p, target + vec2(-.017, .061), angle, 1.0) + source - target;
+    return mix(p, rigid, forearm);
+  }
+
+  vec4 pawBetween(vec4 a, vec4 b, float amount) {
+    // Pick one silhouette at a time to avoid translucent duplicate outlines.
+    vec4 paint = mix(a, b, amount);
+    float coverage = mix(a.a, b.a, step(.5, amount));
+    return paint * (coverage / max(.002, paint.a));
+  }
+
+  vec4 raisedPaw(vec2 p) {
+    // At the top of the reach, the muzzle is close to the moving paw in the texture.
+    float edge = max(.716, .764 - (p.y - .302) * .88);
+    float arm = smoothstep(edge - .005, edge + .005, p.x) * smoothstep(.295, .306, p.y);
+    return sprite(raised, p) * mix(arm, 1.0, smoothstep(.405, .481, p.y));
+  }
+
+  vec4 earlyPaw(sampler2D source, vec2 p) {
+    // Both early poses use the same crop from their full-frame source.
+    vec2 texel = (p * 1254.0 - vec2(752.0, 318.0)) / vec2(398.0, 789.0);
+    return sprite(source, texel);
+  }
+
+  vec4 wavingPaw(vec2 p, out vec2 target) {
+    vec2 groundAt = vec2(.677, .792);
+    vec2 firstAt = vec2(.710, .724);
+    vec2 lowAt = vec2(.793, .575);
+    vec2 midAt = vec2(.785, .462);
+    vec2 highAt = vec2(.788, .341);
+    if (wave.x >= 4.0) {
+      target = highAt;
+      return raisedPaw(pawCoordinates(p, highAt, highAt, wave.y));
+    }
+    if (wave.x < 1.0) {
+      target = mix(groundAt, firstAt, wave.x);
+      vec4 leaving = pawBetween(sprite(seated, pawCoordinates(p, target, groundAt, 0.0)),
+        earlyPaw(departed, pawCoordinates(p, target, firstAt, 0.0)), wave.x);
+      // Keep the planted feet and tail under the lifted toes on the original texture grid.
+      float behindToes = .021 * smoothstep(target.x + .012, target.x + .065, p.x);
+      float belowToes = smoothstep(target.y + .026, target.y + .035, p.y + behindToes);
+      return mix(leaving, earlyPaw(departed, p), belowToes);
+    }
+    if (wave.x < 2.0) {
+      float phase = wave.x - 1.0;
+      target = mix(firstAt, lowAt, phase);
+      return pawBetween(earlyPaw(departed, pawCoordinates(p, target, firstAt, 0.0)),
+        earlyPaw(low, pawCoordinates(p, target, lowAt, 0.0)), phase);
+    }
+    if (wave.x < 3.0) {
+      float phase = wave.x - 2.0;
+      target = mix(lowAt, midAt, phase);
+      return pawBetween(earlyPaw(low, pawCoordinates(p, target, lowAt, 0.0)),
+        sprite(lifting, pawCoordinates(p, target, midAt, 0.0)), phase);
+    }
+    float phase = wave.x - 3.0;
+    target = mix(midAt, highAt, phase);
+    return pawBetween(sprite(lifting, pawCoordinates(p, target, midAt, 0.0)),
+      raisedPaw(pawCoordinates(p, target, highAt, 0.0)), phase);
+  }
+
   void main() {
-    vec2 p = (uv - .5) * 1.06 + .5;
+    vec2 p = (uv - .5) * 1.075 + .5;
+    p = bend(p, vec2(.59, .54), vec2(.205, .245), vec2(posture.y * .34, -posture.y));
+    vec2 body = p;
+    p = turn(p, vec2(.565, .437), posture.x, 1.0 - smoothstep(.252, .488, p.y));
     float earTips = 1.0 - smoothstep(.07, .235, p.y);
     p = turn(p, vec2(.435, .181), motion.x, earTips * (1.0 - smoothstep(.42, .55, p.x)));
     p = turn(p, vec2(.632, .149), motion.y, earTips * smoothstep(.57, .68, p.x));
     float tailTip = smoothstep(.805, .91, p.y) * smoothstep(.37, .72, p.x);
     p = turn(p, vec2(.420, .902), motion.z, tailTip);
-    p = bend(p, vec2(.515, .204), vec2(.055, .061), vec2(.0, -face.z * .020));
-    p = bend(p, vec2(.649, .167), vec2(.048, .052), vec2(.0, -face.z * .012));
-    p = bend(p, vec2(.585, .339), vec2(.058, .047), vec2(-face.w * .010, -face.w * .011));
-    p = bend(p, vec2(.670, .328), vec2(.047, .047), vec2(face.w * .008, -face.w * .010));
+    p = bend(p, vec2(.515, .204), vec2(.056, .064), vec2(.0, -face.z * .021));
+    p = bend(p, vec2(.649, .167), vec2(.052, .053), vec2(.0, -face.z * .011));
+    p = bend(p, vec2(.585, .339), vec2(.055, .048), vec2(-face.w * .010, -face.w * .010));
+    p = bend(p, vec2(.670, .328), vec2(.045, .045), vec2(face.w * .008, -face.w * .009));
     vec2 open = eyelid(p, vec2(.531, .276), vec2(.070, .046), .15, face.x);
     open = eyelid(open, vec2(.657, .231), vec2(.043, .054), -.18, face.y);
+    open = bend(open, vec2(.528, .274), vec2(.040, .028), detail.xy);
+    open = bend(open, vec2(.648, .230), vec2(.024, .031), detail.xy * .75);
     vec4 color = sprite(seated, open);
+
     if (wave.x > .0) {
-      float wrist = smoothstep(.72, .79, p.x) * (1.0 - smoothstep(.375, .555, p.y));
-      vec2 paw = turn(open, vec2(.772, .473), wave.y, wrist);
-      // Register the paw pads at the same height before blending the two poses.
-      float travel = .110 * smoothstep(.697, .764, p.x) * (1.0 - smoothstep(.48, .62, p.y));
-      vec2 lifted = paw - vec2(.0, travel * (1.0 - wave.z));
-      vec4 gesture = sprite(raised, lifted);
-      if (wave.z < 1.0) {
-        vec2 midway = open + vec2(.0, travel * wave.z);
-        gesture = mix(sprite(lifting, midway), gesture, wave.z);
+      float seam = mix(.735, .631, smoothstep(.443, .710, body.y));
+      float hindFoot = smoothstep(.727, .769, body.x) * smoothstep(.738, .776, body.y);
+      float foreleg = smoothstep(seam - .009, seam + .016, body.x) *
+        smoothstep(.258, .296, body.y) * (1.0 - smoothstep(.812, .847, body.y)) * (1.0 - hindFoot);
+      if (foreleg > .0) {
+        vec2 target;
+        vec4 paw = wavingPaw(body, target);
+        float reach = smoothstep(min(.585, target.y - .074), min(.610, target.y - .054), body.y);
+        if (wave.x > 3.0 && wave.x < 4.0) {
+          reach *= smoothstep(target.y - .054, target.y - .049, body.y);
+        }
+        // The paw is a foreground layer near the muzzle, not a cutout in the face.
+        vec4 overMuzzle = paw + color * (1.0 - paw.a);
+        color = mix(color, mix(overMuzzle, paw, smoothstep(.375, .455, body.y)), foreleg * reach);
       }
-      float seam = mix(.715, .628, smoothstep(.45, .70, p.y));
-      float foreleg = smoothstep(seam - .013, seam + .011, p.x) *
-        smoothstep(.257, .302, p.y) * (1.0 - smoothstep(.81, .855, p.y));
-      color = mix(color, gesture, wave.x * foreleg);
     }
-    if (motion.w > .0) {
-      float lid = max(blinkMask(p, vec2(.527, .273), vec2(.077, .050)),
-                      blinkMask(p, vec2(.668, .231), vec2(.052, .057)));
+    if (detail.z > .0) {
+      float mouth = (1.0 - smoothstep(.72, 1.0, length((p - vec2(.630, .342)) / vec2(.054, .028)))) *
+        smoothstep(.310, .328, p.y);
+      // The texture is a crop of the smiling frame at (707, 376).
+      vec2 mouthTexel = (p * 1254.0 - vec2(707.0, 376.0)) / vec2(165.0, 107.0);
+      color = mix(color, sprite(smiling, mouthTexel), detail.z * mouth);
+    }
+    if (motion.w > .0 || detail.w > .0) {
+      float lid = max(blinkMask(p, vec2(.527, .273), vec2(.077, .050), motion.w),
+                      blinkMask(p, vec2(.668, .231), vec2(.052, .057), detail.w));
       // The texture is a crop of the closed-eyes frame at (552, 202).
       vec2 lidTexel = (p * 1254.0 - vec2(552.0, 202.0)) / vec2(352.0, 208.0);
       color = mix(color, sprite(shut, lidTexel), lid);
@@ -121,7 +216,7 @@ function ineiRenderer(canvas) {
   gl.enableVertexAttribArray(vertex);
   gl.vertexAttribPointer(vertex, 2, gl.FLOAT, false, 0, 0);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-  const textures = ["seated", "raised", "shut", "lifting"].map((name, slot) => {
+  const textures = ["seated", "raised", "shut", "lifting", "low", "smiling", "departed"].map((name, slot) => {
     const texture = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0 + slot);
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -134,6 +229,8 @@ function ineiRenderer(canvas) {
   });
   const face = gl.getUniformLocation(program, "face");
   const motion = gl.getUniformLocation(program, "motion");
+  const detail = gl.getUniformLocation(program, "detail");
+  const posture = gl.getUniformLocation(program, "posture");
   const wave = gl.getUniformLocation(program, "wave");
   return {
     upload(slot, image) {
@@ -141,10 +238,12 @@ function ineiRenderer(canvas) {
       gl.bindTexture(gl.TEXTURE_2D, textures[slot]);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
     },
-    draw([near, far, brow, smile], ear, fold, tail, blink, lift, wag, raised) {
-      gl.uniform4f(face, near, far, brow, smile);
-      gl.uniform4f(motion, ear, fold, tail, blink);
-      gl.uniform3f(wave, lift, wag, raised);
+    draw([near, far, brow, smile], movement) {
+      gl.uniform4f(face, near, far, brow + movement.attention, smile);
+      gl.uniform4f(motion, movement.ear, movement.fold, movement.tail, movement.blinkNear);
+      gl.uniform4f(detail, movement.lookX, movement.lookY, movement.smiling, movement.blinkFar);
+      gl.uniform2f(posture, movement.tilt, movement.breath);
+      gl.uniform2f(wave, movement.paw, movement.wrist);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     },
     destroy() {
@@ -164,7 +263,6 @@ function createIneiMotion(scene, welcome) {
   canvas.width = canvas.height = 512;
   let renderer = ineiRenderer(canvas);
   let frame = 0;
-  let lastFrame = 0;
   let waveStart = -Infinity;
   let waveTimer;
   let waveImage;
@@ -174,30 +272,74 @@ function createIneiMotion(scene, welcome) {
   let ready = false;
   let blinkReady = false;
   let liftReady = false;
+  let lowReady = false;
+  let departureReady = false;
+  let smileReady = false;
   const start = performance.now();
+  let moodStart = start;
+  let moodTarget = ineiExpressions[hero.dataset.mood];
+  let moodFrom = moodTarget;
+  const expression = moodTarget.slice();
 
   function draw(now) {
     frame = 0;
     const waving = now - waveStart;
     const moving = !reduced.matches;
-    const activeWave = waving < 1380;
-    if (now - lastFrame >= 29 || !moving) {
-      lastFrame = now;
-      const expression = ineiExpressions[hero.dataset.mood];
-      const energy = moving ? expression[4] : 0;
-      const time = (now - start) / 1000;
-      const blinkTime = (time % 4.9 - 2.6) * 1000;
-      const blink = Math.max(0, Math.min(1, blinkTime / 65, (210 - blinkTime) / 100));
-      const progress = activeWave ? (moving ? Math.min(1, waving / 285, (1380 - waving) / 300) : 1) : 0;
-      const lift = liftReady ? Math.min(1, progress * 3.8) : progress;
-      const raised = liftReady ? Math.max(0, Math.min(1, (progress - .43) / .48)) : 1;
-      const wag = moving && activeWave ? Math.sin(Math.max(0, waving - 260) / 1000 * 17) * .22 * raised : 0;
-      renderer.draw(expression,
-        Math.sin(time * 2.6) * Math.pow((1 + Math.cos(time * 1.3)) / 2, 4) * .19 * energy,
-        Math.sin(time * 3.2 + 1.2) * Math.pow((1 + Math.sin(time * 1.1)) / 2, 3) * .19 * energy,
-        Math.sin(time * 2.1) * .09 * energy, moving && blinkReady ? blink : 0,
-        lift, wag, raised);
+    const activeWave = waving >= 0 && waving < ineiWaveDuration;
+    const mood = ineiExpressions[hero.dataset.mood];
+    if (mood !== moodTarget) {
+      moodFrom = expression.slice();
+      moodTarget = mood;
+      moodStart = now;
     }
+    const change = moving ? ineiEase((now - moodStart) / 560) : 1;
+    for (let index = 0; index < expression.length; index++) {
+      expression[index] = moodFrom[index] + (moodTarget[index] - moodFrom[index]) * change;
+    }
+
+    const [, , , , liveliness, headTilt, grin, breathing] = expression;
+    const time = (now - start) / 1000;
+    const energy = moving ? liveliness : 0;
+    const cycle = (now - start) % 14700;
+    const glance = moving ? ineiEase((cycle - 4480) / 220) * ineiEase((5630 - cycle) / 420) -
+      .58 * ineiEase((cycle - 9930) / 210) * ineiEase((11030 - cycle) / 360) : 0;
+    const slowBlink = 42 * (1 - liveliness);
+    const naturalBlink = Math.max(ineiBlink(cycle - 2600, slowBlink),
+      ineiBlink(cycle - 6810, slowBlink), ineiBlink(cycle - 11900, slowBlink),
+      ineiBlink(cycle - 7110, 0) * ineiEase((liveliness - .60) / .30));
+    const welcomeWink = ineiBlink(waving - 920, 88) * ineiEase((grin - .85) / .15);
+    const warmth = activeWave && moving ? ineiEase(waving / 190) * ineiEase((ineiWaveDuration - waving) / 310) : 0;
+    const travelling = Math.min(waving, ineiWaveDuration - waving);
+    let paw = 0;
+    if (activeWave) {
+      if (!moving || !liftReady) paw = 4;
+      else if (lowReady && departureReady) {
+        for (let index = 0; index < ineiLiftTimes.length - 1; index++) {
+          paw += ineiEase((travelling - ineiLiftTimes[index]) / (ineiLiftTimes[index + 1] - ineiLiftTimes[index]));
+        }
+      } else if (travelling >= 140) {
+        paw = 3 + ineiEase((travelling - 140) / 284);
+      }
+    }
+    const wristPhase = Math.max(0, Math.min(1, (waving - 424) / (ineiWaveDuration - 848)));
+    const wrist = moving && paw === 4 ? Math.sin(wristPhase * Math.PI * 4) *
+      Math.sin(wristPhase * Math.PI) * .246 : 0;
+    const breath = Math.sin(time * (1.46 + .25 * liveliness)) * .007 * breathing;
+    renderer.draw(expression, {
+      ear: Math.sin(time * 2.4) * Math.pow((1 + Math.cos(time * 1.15)) / 2, 4) * .19 * energy + glance * .081,
+      fold: Math.sin(time * 2.9 + 1.2) * Math.pow((1 + Math.sin(time * 1.07)) / 2, 3) * .18 * energy - glance * .057,
+      tail: Math.sin(time * (1.65 + energy)) * (.03 + .10 * energy) * Number(moving) + warmth * .032,
+      tilt: headTilt + (moving ? .008 * Math.sin(time * 1.4) : 0) + glance * .027 + warmth * .023,
+      breath: moving ? breath + warmth * .006 : 0,
+      attention: .33 * Math.abs(glance) + .27 * warmth,
+      lookX: -.0056 * glance - .0025 * warmth,
+      lookY: -.0035 * Math.abs(glance) - .0015 * warmth,
+      smiling: smileReady ? Math.max(grin, .74 * warmth) : 0,
+      blinkNear: moving && blinkReady ? Math.max(naturalBlink, welcomeWink) : 0,
+      blinkFar: moving && blinkReady ? naturalBlink : 0,
+      paw,
+      wrist
+    });
     if (moving) frame = requestAnimationFrame(draw);
   }
 
@@ -211,10 +353,7 @@ function createIneiMotion(scene, welcome) {
         welcomeTimer = undefined;
       }, 260);
     }
-    if (ready) {
-      lastFrame = -Infinity;
-      draw(performance.now());
-    }
+    if (ready) draw(performance.now());
   }
 
   const observer = new IntersectionObserver(([entry]) => {
@@ -229,7 +368,10 @@ function createIneiMotion(scene, welcome) {
     canvas.hidden = true;
     image.hidden = false;
     renderer = null;
-    if (performance.now() - waveStart < 1380) void wave();
+    if (performance.now() - waveStart < ineiWaveDuration) {
+      waveStart = -Infinity;
+      void wave();
+    }
     refresh();
   });
   const portrait = image.decode().then(() => {
@@ -254,7 +396,13 @@ function createIneiMotion(scene, welcome) {
       const lift = renderer ? loadTexture("inei-lift.webp", 3).then(() => {
         liftReady = true;
       }).catch(() => { /* The raised-paw pose can play on its own. */ }) : null;
-      const [pose] = await Promise.all([loadTexture("inei-wave.webp", 1), lift]);
+      const low = renderer ? loadTexture("inei-wave-low.webp", 4).then(() => {
+        lowReady = true;
+      }).catch(() => { /* The middle pose can play without a low pose. */ }) : null;
+      const departure = renderer ? loadTexture("inei-wave-start.webp", 6).then(() => {
+        departureReady = true;
+      }).catch(() => { /* The upper poses can play by themselves. */ }) : null;
+      const [pose] = await Promise.all([loadTexture("inei-wave.webp", 1), lift, low, departure]);
       return pose;
     })().catch(() => {
       waveImage = null;
@@ -271,14 +419,15 @@ function createIneiMotion(scene, welcome) {
       welcome = null;
     }
     if (!pose) return false;
+    if (performance.now() - waveStart < ineiWaveDuration) return true;
     waveStart = performance.now();
     clearTimeout(waveTimer);
     if (ready) {
       refresh();
-      waveTimer = setTimeout(refresh, 1380);
+      waveTimer = setTimeout(refresh, ineiWaveDuration);
     } else {
       image.src = pose.src;
-      waveTimer = setTimeout(() => { image.src = seated; }, 1380);
+      waveTimer = setTimeout(() => { image.src = seated; }, ineiWaveDuration);
     }
     return true;
   }
@@ -288,6 +437,10 @@ function createIneiMotion(scene, welcome) {
     loadTexture("inei-blink.webp", 2).then(() => {
       blinkReady = true;
     }).catch(() => { /* Continue without a blink if the lid texture cannot be read. */ });
+    loadTexture("inei-smile.webp", 5).then(() => {
+      smileReady = true;
+      if (reduced.matches) refresh();
+    }).catch(() => { /* Keep the original mouth if the smile cannot be read. */ });
   }
 
   return {
