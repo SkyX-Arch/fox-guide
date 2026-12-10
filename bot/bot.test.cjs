@@ -200,6 +200,11 @@ test("polling регистрирует меню и повторяет тольк
 
 test("настройки и ввод проверяют идентификаторы, даты и HTTPS", () => {
   assert.throws(() => readConfig({ TELEGRAM_BOT_TOKEN: "123:test", TELEGRAM_ADMIN_IDS: "1e2" }), /ADMIN_IDS/);
+  assert.throws(() => readConfig({ TELEGRAM_BOT_TOKEN: "123:test", TELEGRAM_ADMIN_CHANNEL: "https://t.me/channel" }), /ADMIN_CHANNEL/);
+  assert.throws(() => readConfig({ TELEGRAM_BOT_TOKEN: "123:test", TELEGRAM_MESSAGE_XP: "50" }), /MESSAGE_XP/);
+  assert.throws(() => readConfig({ TELEGRAM_BOT_TOKEN: "123:test", TELEGRAM_GATE_MODE: "on" }), /ID группы/);
+  assert.throws(() => readConfig({ TELEGRAM_BOT_TOKEN: "123:test", TELEGRAM_COMMAND_MENU: '[{"command":"unknown","description":"?"}]' }), /COMMAND_MENU/);
+  assert.deepEqual(readConfig({ TELEGRAM_BOT_TOKEN: "123:test", TELEGRAM_COMMAND_MENU: "[]" }).commandMenu, []);
   assert.throws(() => readConfig({ TELEGRAM_BOT_TOKEN: "123:test", TELEGRAM_WEB_APP_URL: "file:///tmp/index.html" }), /HTTPS/);
   assert.throws(() => readConfig({ TELEGRAM_BOT_TOKEN: "123:test", TELEGRAM_TIME_ZONE: "No/Such" }), /часовой пояс/);
   assert.match(parseEvent("Встреча\n31.02.2099 19:00 +05:00\nОписание").error, /Проверь/);

@@ -200,7 +200,8 @@ function showPage(name, context) {
       return screen("🦊 Привет! Я Лис-проводник «В своей шкуре». Чем займёмся?", rows);
     }
     case "help":
-      return screen(`Команды Лиса\n\n${menu.map(([command, description]) => `/${command} — ${description}`).join("\n")}`);
+      return screen(`Команды Лиса\n\n${(config.commandMenu ?? botCommands).map(({ command, description }) =>
+        `/${command} — ${description}`).join("\n") || "Открой /start, чтобы перейти в главное меню."}`);
     case "id":
       return screen(`Твой Telegram ID: ${user}`);
     case "profile": {
@@ -215,7 +216,11 @@ function showPage(name, context) {
         `Опросов пройдено: ${profile.polls}`,
         `Ближайших встреч: ${profile.meetings}`,
         `Закладок: ${profile.bookmarks}`,
-        ...(achievements.length ? ["", `Достижения: ${achievements.join(", ")}.`] : [])
+        `Опыт из чата: ${profile.chatXp} · сообщений с опытом: ${profile.messages}`,
+        `Опыт от команды: ${profile.grantXp}`,
+        ...(achievements.length ? ["", `Достижения: ${achievements.join(", ")}.`] : []),
+        ...(profile.recentGrants.length ? ["", "Последние начисления от команды",
+          ...profile.recentGrants.map(({ points, reason }) => `+${points} · ${reason}`)] : [])
       ].join("\n"), [[button("Опрос дня", "poll")], back()]);
     }
     case "poll":
@@ -319,11 +324,11 @@ function showPage(name, context) {
       store.cancelDraft(user);
       return screen("Ввод отменён.", [[button("Мои предложения", "suggestions")], back()]);
     case "privacy":
-      return screen("В профиле хранятся твой Telegram ID, прогресс, голоса, закладки, записи на встречи и предложения. Их можно удалить. Решения модераторов хранятся отдельно в журнале группы.", [
+      return screen("В профиле хранятся твой Telegram ID, прогресс, история начислений, голоса, закладки, записи на встречи и предложения. Их можно удалить. Решения модераторов хранятся отдельно в журнале группы.", [
         [button("Удалить мои данные", "privacy_confirm")], back()
       ]);
     case "privacy_confirm":
-      return screen("Удалить прогресс, голоса, закладки, записи и предложения? Это действие нельзя отменить.", [
+      return screen("Удалить прогресс, историю начислений, голоса, закладки, записи и предложения? Это действие нельзя отменить.", [
         [button("Подтвердить удаление", "privacy_delete")], back("privacy", "← Отмена")
       ]);
     case "privacy_delete":

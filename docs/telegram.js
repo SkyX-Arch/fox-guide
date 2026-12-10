@@ -57,7 +57,13 @@ async function createBookmarkClient() {
       if (!profile || !["steps", "polls", "meetings", "bookmarks"].every(key => Number.isSafeInteger(profile[key]) && profile[key] >= 0)) {
         throw new Error("Статистика профиля недоступна.");
       }
-      return { ...profile, identity };
+      const recentGrants = Array.isArray(profile.recentGrants) ? profile.recentGrants.slice(0, 5).filter(item =>
+        Number.isSafeInteger(item?.points) && item.points > 0 && typeof item.reason === "string" && item.reason.length <= 200
+      ) : [];
+      const experience = Object.fromEntries(["signups", "messages", "chatDays", "chatXp", "grants", "grantXp"].map(key =>
+        [key, Number.isSafeInteger(profile[key]) && profile[key] >= 0 ? profile[key] : 0]
+      ));
+      return { ...profile, ...experience, recentGrants, identity };
     },
     avatar() {
       photo ??= request("/api/v1/profile/photo").then(response =>

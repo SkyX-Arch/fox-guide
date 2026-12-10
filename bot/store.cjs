@@ -8,7 +8,7 @@ function openStore(filename) {
   try {
     db.exec("PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const { user_version: version } = db.prepare("PRAGMA user_version").get();
-    if (version > 2) throw new Error("База создана более новой версией Лиса.");
+    if (version > 3) throw new Error("База создана более новой версией Лиса.");
     if (!version) db.exec(`
       BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS users (
@@ -111,6 +111,33 @@ function openStore(filename) {
       PRAGMA user_version = 2;
       COMMIT;
     `);
+    if (version < 3) db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE IF NOT EXISTS chat_experience (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        day TEXT NOT NULL,
+        sent_at INTEGER NOT NULL,
+        digest TEXT NOT NULL,
+        points INTEGER NOT NULL CHECK (points > 0),
+        PRIMARY KEY (chat_id, message_id)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS chat_experience_user_day ON chat_experience(user_id, chat_id, day);
+      CREATE INDEX IF NOT EXISTS chat_experience_user_time ON chat_experience(user_id, chat_id, sent_at);
+      CREATE TABLE IF NOT EXISTS experience_grants (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        moderator_id INTEGER NOT NULL,
+        points INTEGER NOT NULL CHECK (points > 0),
+        reason TEXT NOT NULL,
+        PRIMARY KEY (chat_id, message_id)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS experience_grants_user ON experience_grants(user_id);
+      PRAGMA user_version = 3;
+      COMMIT;
+    `);
   } catch (error) {
     db.close();
     throw error;
@@ -125,11 +152,10 @@ function openStore(filename) {
   const get = (sql, ...args) => statement(sql).get(...args);
   const all = (sql, ...args) => statement(sql).all(...args);
 
-  function completeDraft(user, save) {
+  function transaction(save) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const saved = save();
-      run("DELETE FROM drafts WHERE user_id = ?", user);
       db.exec("COMMIT");
       return saved;
     } catch (error) {
@@ -138,11 +164,21 @@ function openStore(filename) {
     }
   }
 
+  function completeDraft(user, save) {
+    return transaction(() => {
+      const saved = save();
+      run("DELETE FROM drafts WHERE user_id = ?", user);
+      return saved;
+    });
+  }
+
+  function join(user) {
+    run("INSERT OR IGNORE INTO users VALUES (?, ?)", user, Date.now());
+  }
+
   return {
     close: () => db.close(),
-    join(user) {
-      run("INSERT OR IGNORE INTO users VALUES (?, ?)", user, Date.now());
-    },
+    join,
     deleteUser(user) {
       run("DELETE FROM users WHERE id = ?", user);
     },
@@ -248,13 +284,39 @@ function openStore(filename) {
       };
     },
     profile(user) {
-      return get(`SELECT
-        (SELECT COUNT(*) FROM onboarding WHERE user_id = ?) AS steps,
-        (SELECT COUNT(*) FROM poll_votes WHERE user_id = ?) AS polls,
-        (SELECT COUNT(*) FROM bookmarks WHERE user_id = ?) AS bookmarks,
+      const activity = get(`SELECT
+        (SELECT COUNT(*) FROM onboarding WHERE user_id = $user) AS steps,
+        (SELECT COUNT(*) FROM poll_votes WHERE user_id = $user) AS polls,
+        (SELECT COUNT(*) FROM bookmarks WHERE user_id = $user) AS bookmarks,
         (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id = r.event_id
-          WHERE r.user_id = ? AND e.cancelled_at IS NULL AND e.starts_at > ?) AS meetings`,
-        user, user, user, user, Date.now());
+          WHERE r.user_id = $user AND e.cancelled_at IS NULL AND e.starts_at > $now) AS meetings,
+        (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id = r.event_id
+          WHERE r.user_id = $user AND e.cancelled_at IS NULL) AS signups`, { $user: user, $now: Date.now() });
+      const chat = get(`SELECT COUNT(*) AS messages, COUNT(DISTINCT day) AS chatDays, COALESCE(SUM(points), 0) AS chatXp
+        FROM chat_experience WHERE user_id = ?`, user);
+      const awards = get(`SELECT COUNT(*) AS grants, COALESCE(SUM(points), 0) AS grantXp
+        FROM experience_grants WHERE user_id = ?`, user);
+      const recentGrants = all("SELECT points, reason FROM experience_grants WHERE user_id = ? ORDER BY rowid DESC LIMIT 5", user);
+      return { ...activity, ...chat, ...awards, recentGrants };
+    },
+    recordChatExperience({ chat, message, user, day, date, digest, points, dailyLimit, cooldown }) {
+      return transaction(() => {
+        const stats = get(`SELECT COUNT(*) AS total, MAX(digest = ?) AS repeated FROM chat_experience
+          WHERE user_id = ? AND chat_id = ? AND day = ?`, digest, user, chat, day);
+        const last = get(`SELECT MAX(sent_at) AS time FROM chat_experience WHERE user_id = ? AND chat_id = ?`, user, chat);
+        if (stats.total >= dailyLimit || stats.repeated || (last.time !== null && date - last.time < cooldown)) return false;
+        join(user);
+        return run("INSERT OR IGNORE INTO chat_experience VALUES (?, ?, ?, ?, ?, ?, ?)",
+          chat, message, user, day, date, digest, points).changes > 0;
+      });
+    },
+    grantExperience(chat, message, user, moderator, points, reason) {
+      return transaction(() => {
+        if (get("SELECT 1 FROM experience_grants WHERE chat_id = ? AND message_id = ?", chat, message)) return false;
+        join(user);
+        return run("INSERT INTO experience_grants VALUES (?, ?, ?, ?, ?, ?)",
+          chat, message, user, moderator, points, reason).changes > 0;
+      });
     },
     modSettings(chat) {
       return get("SELECT rules_url, revision FROM moderation_settings WHERE chat_id = ?", chat);

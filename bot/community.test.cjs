@@ -4,6 +4,8 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { handleUpdate, readConfig } = require("./bot.cjs");
 const { openStore } = require("./store.cjs");
+const { teamDirectory } = require("./team.cjs");
+const { communityProgress } = require("../docs/progression.js");
 
 const chat = -10012345;
 const config = readConfig({
@@ -12,7 +14,7 @@ const config = readConfig({
   TELEGRAM_ADMIN_IDS: "99"
 });
 
-function fixture(t) {
+function fixture(t, options = config) {
   const store = openStore(":memory:");
   t.after(() => store.close());
   let updateId = 100;
@@ -34,8 +36,8 @@ function fixture(t) {
     return true;
   };
 
-  function send(update) {
-    return handleUpdate(update, api, config, store, "FoxTestBot");
+  function send(update, team) {
+    return handleUpdate(update, api, options, store, "FoxTestBot", team);
   }
 
   function makeText(user, text, target, group = chat, type = "supergroup") {
@@ -100,6 +102,116 @@ test("голосование и статистика разделены по у�
   await bot.press(11, "privacy_delete");
   assert.equal(bot.store.profile(11).polls, 0);
   assert.equal(bot.store.profile(12).polls, 1);
+});
+
+test("начисления из чата ограничены паузой, дневным лимитом и уникальными сообщениями", async t => {
+  const bot = fixture(t, { ...config, xpDailyMessages: 2 });
+  const start = Date.UTC(2026, 11, 10, 7) / 1000;
+  const make = (text, offset, extra = {}) => {
+    const update = bot.makeText(11, text);
+    Object.assign(update.message, { date: start + offset }, extra);
+    return update;
+  };
+  const first = make("Сегодня хочу поделиться впечатлениями от встречи", 0);
+  const second = make("Может быть, в следующий раз соберёмся на прогулку?", 120);
+  for (const update of [
+    first, first,
+    make("Сегодня хочу поделиться впечатлениями от встречи!!!", 120),
+    make("Пауза между сообщениями ещё не прошла", 119),
+    make("Это сообщение было переслано сюда из канала", 120, { forward_origin: { type: "channel" } }),
+    make("Анонимный пост от имени группы", 120, { sender_chat: { id: chat } }),
+    make("Это пишет другой тестовый бот", 120, { from: { id: 11, is_bot: true } }),
+    make("Это сообщение пришло из другого чата", 120, { chat: { id: -666, type: "supergroup" } }),
+    second,
+    make("Третье сообщение уже выходит за дневной лимит", 240),
+    make("На следующий день лимит снова доступен", 86400)
+  ]) await bot.send(update);
+  const profile = bot.store.profile(11);
+  assert.equal(profile.messages, 3);
+  assert.equal(profile.chatDays, 2);
+  assert.equal(profile.chatXp, 6);
+  assert.equal(communityProgress(profile).achievements.filter(item => item.earned).length, 1);
+});
+
+test("команда /xp проверяет права и причину, а одна команда начисляет опыт только один раз", async t => {
+  const bot = fixture(t, { ...config, xpManualMax: 50 });
+  await bot.send(bot.makeText(11, "/xp 12 20 За помощь"));
+  await bot.send(bot.makeText(99, "/xp 99 20 За помощь"));
+  await bot.send(bot.makeText(99, "/xp 11 20"));
+  await bot.send(bot.makeText(99, "/xp 11 51 Это выше лимита"));
+  await bot.send(bot.makeText(99, "/xp 77 20 Вне группы"));
+  assert.equal(bot.store.profile(11).grantXp, 0);
+  assert.equal(bot.store.profile(12).grantXp, 0);
+  assert.equal(bot.store.profile(99).grantXp, 0);
+  assert.equal(bot.store.profile(77).grantXp, 0);
+  const grant = bot.makeText(90, "/xp 30 За помощь со встречей", 11);
+  await bot.send(grant);
+  await bot.send(grant);
+  const profile = bot.store.profile(11);
+  assert.equal(profile.grants, 1);
+  assert.equal(profile.grantXp, 30);
+  assert.deepEqual(profile.recentGrants.map(item => ({ ...item })), [{ points: 30, reason: "За помощь со встречей" }]);
+  assert.equal(communityProgress(profile).level, 2);
+  await bot.press(11, "privacy_delete");
+  assert.equal(bot.store.profile(11).grants, 0);
+});
+
+test("синхронизация выдаёт и отзывает доступ команды по независимым источникам", async t => {
+  const options = { ...config, adminChannel: "@test_channel" };
+  const bot = fixture(t, options);
+  let now = 0;
+  let allowChat = true;
+  let allowChannel = true;
+  const api = async (method, { chat_id: source }) => {
+    assert.equal(method, "getChatAdministrators");
+    if (source === chat) return allowChat ? [{ status: "creator", user: { id: 90 } }] : [];
+    if (!allowChannel) throw new Error();
+    return [
+      { status: "administrator", user: { id: 11 } },
+      { status: "administrator", user: { id: 12, is_bot: true } }
+    ];
+  };
+  const log = { warn() {} };
+  const team = teamDirectory(api, options, log, () => now);
+  const panel = user => bot.makeText(user, "/admin", undefined, user, "private");
+  await team.refresh();
+  await bot.send(panel(11), team);
+  assert.match(bot.last().params.text, /Панель команды/);
+  assert.equal(team.has(12), false);
+  allowChannel = false;
+  now += 60000;
+  await team.refresh();
+  assert.equal(team.has(11), false);
+  assert.equal(team.has(90), true);
+  allowChat = false;
+  now += 60000;
+  await team.refresh();
+  assert.equal(team.has(90), false);
+  await bot.send(panel(99), team);
+  assert.match(bot.last().params.text, /Панель команды/);
+});
+
+test("настройки санкций применяют срок и порог, требуют причину и отключают команды", async t => {
+  const bot = fixture(t, {
+    ...config, defaultMute: 8, warnThreshold: 2, warningMute: 15, requireReason: true,
+    disabledCommands: new Set(["ban"])
+  });
+  await bot.send(bot.makeText(99, "/warn 11"));
+  assert.equal(bot.store.warns(chat, 11), 0);
+  await bot.send(bot.makeText(99, "/warn 11 Первое предупреждение"));
+  assert.equal(bot.actions.filter(call => call.method === "restrictChatMember").length, 0);
+  const second = bot.makeText(99, "/warn 11 Второе предупреждение");
+  await bot.send(second);
+  await bot.send(second);
+  const mutes = () => bot.actions.filter(call => call.method === "restrictChatMember");
+  assert.equal(bot.store.warns(chat, 11), 2);
+  assert.equal(mutes().length, 1);
+  assert.ok(mutes()[0].params.until_date - Math.floor(Date.now() / 1000) >= 899);
+  await bot.send(bot.makeText(99, "/mute 12 Охлаждение"));
+  assert.ok(mutes()[1].params.until_date - Math.floor(Date.now() / 1000) >= 479);
+  await bot.send(bot.makeText(99, "/ban 12 Причина"));
+  assert.match(bot.last().params.text, /отключена/);
+  assert.equal(bot.actions.some(call => call.method === "banChatMember"), false);
 });
 
 test("модерация ограничена одной группой и реальными правами Telegram", async t => {

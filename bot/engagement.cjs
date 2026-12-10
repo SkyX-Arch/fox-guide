@@ -1,5 +1,7 @@
 "use strict";
 
+const { createHmac } = require("node:crypto");
+
 const polls = [
   ["Какой формат встречи тебе сейчас ближе?", "Тематическое обсуждение", "Вечер знакомств", "Игровая встреча"],
   ["О чём хочется почитать на этой неделе?", "Личные границы", "Отношения", "Самопринятие"],
@@ -66,4 +68,20 @@ function setPoll(text, context) {
   return pollPage(context);
 }
 
-module.exports = { pollPage, setPoll };
+function scoreMessage(message, config, store) {
+  if (!config.xpPerMessage || message.chat.id !== config.modChatId || !["group", "supergroup"].includes(message.chat.type) ||
+      message.sender_chat || message.forward_origin || message.from?.is_bot || !Number.isSafeInteger(message.from?.id) ||
+      !Number.isSafeInteger(message.message_id) || !Number.isSafeInteger(message.date) || message.date < 1 ||
+      typeof message.text !== "string" || message.text.trimStart().startsWith("/")) return;
+  const text = message.text.normalize("NFKC").toLowerCase().replace(/https?:\/\/\S+/g, "");
+  const letters = text.replace(/[^\p{L}\p{N}]/gu, "");
+  if (letters.length < 20 || new Set(letters).size < 6) return;
+  store.recordChatExperience({
+    chat: message.chat.id, message: message.message_id, user: message.from.id,
+    day: pollDay(config, new Date(message.date * 1000)), date: message.date,
+    digest: createHmac("sha256", config.token).update(letters).digest("base64url"),
+    points: config.xpPerMessage, dailyLimit: config.xpDailyMessages, cooldown: config.xpCooldown
+  });
+}
+
+module.exports = { pollPage, setPoll, scoreMessage };

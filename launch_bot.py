@@ -17,14 +17,44 @@ from tkinter import messagebox, ttk
 import webbrowser
 
 ROOT = Path(__file__).resolve().parent
-FIELDS = {
-    "TELEGRAM_BOT_TOKEN": "Токен от @BotFather",
-    "TELEGRAM_ADMIN_IDS": "Telegram ID команды",
-    "TELEGRAM_WEB_APP_URL": "Адрес Mini App",
-    "TELEGRAM_API_PORT": "Локальный порт API",
-    "TELEGRAM_MOD_CHAT_ID": "ID группы для модерации",
-    "TELEGRAM_PUBLIC_API_IP": "Публичный IPv4 API",
+PAGES = {
+    "Подключение": {
+        "TELEGRAM_BOT_TOKEN": ("Токен от @BotFather", ""),
+        "TELEGRAM_CONTACT": ("Контакт команды в Telegram", ""),
+        "TELEGRAM_TIME_ZONE": ("Часовой пояс", "Asia/Yekaterinburg"),
+        "TELEGRAM_WEB_APP_URL": ("Адрес Mini App", ""),
+        "TELEGRAM_API_PORT": ("Локальный порт API", ""),
+        "TELEGRAM_PUBLIC_API_IP": ("Публичный IPv4 API", ""),
+    },
+    "Сообщество": {
+        "TELEGRAM_MOD_CHAT_ID": ("ID группы · команда /chatid", ""),
+        "TELEGRAM_ADMIN_CHANNEL": ("Канал · @username или ID", ""),
+        "TELEGRAM_SYNC_CHAT_ADMINS": ("Включать админов группы в команду", "on"),
+        "TELEGRAM_ADMIN_IDS": ("Постоянные ID команды · через запятую", ""),
+        "TELEGRAM_RULES_URL": ("HTTPS-ссылка на правила", ""),
+        "TELEGRAM_CHAT_URL": ("HTTPS-ссылка на чат", ""),
+    },
+    "Модерация": {
+        "TELEGRAM_GATE_MODE": ("Допуск по правилам", "chat"),
+        "TELEGRAM_DEFAULT_MUTE_MIN": ("Мут без указанного времени · мин", "60"),
+        "TELEGRAM_WARN_THRESHOLD": ("Порог предупреждений · 0 без автомута", "0"),
+        "TELEGRAM_WARN_MUTE_MIN": ("Автомут · мин", "60"),
+        "TELEGRAM_REQUIRE_MOD_REASON": ("Требовать причину наказания", "off"),
+    },
+    "Опыт": {
+        "TELEGRAM_MESSAGE_XP": ("Опыт за сообщение · 0 выключает", "2"),
+        "TELEGRAM_XP_DAILY_MESSAGES": ("Лимит сообщений с опытом в день", "5"),
+        "TELEGRAM_XP_COOLDOWN_SEC": ("Пауза между начислениями · сек", "120"),
+        "TELEGRAM_XP_MANUAL_MAX": ("Максимум за одно /xp", "100"),
+    },
 }
+OPTIONS = {
+    "TELEGRAM_SYNC_CHAT_ADMINS": {"Включено": "on", "Выключено": "off"},
+    "TELEGRAM_GATE_MODE": {"Настраивается командой /modrules": "chat", "Включён": "on", "Выключен": "off"},
+    "TELEGRAM_REQUIRE_MOD_REASON": {"Да": "on", "Нет": "off"},
+}
+MENU_KEY = "TELEGRAM_COMMAND_MENU"
+DISABLED_KEY = "TELEGRAM_DISABLED_MOD_COMMANDS"
 TOKEN_KEY = "TELEGRAM_BOT_TOKEN"
 PARSE_ENV = """const { readFileSync } = require("node:fs");
 const { parseEnv } = require("node:util");
@@ -35,6 +65,21 @@ VALIDATE_CONFIG = """try {
   process.stderr.write(error.message);
   process.exitCode = 1;
 }"""
+COMMAND_CATALOGUE = """const { botCommands } = require("./bot/guide.cjs");
+const { moderationCommands } = require("./bot/settings.cjs");
+console.log(JSON.stringify({ botCommands, moderationCommands }));"""
+PREVIEW_ADMINS = """const { readConfig, createApi } = require("./bot/bot.cjs");
+const { adminSources, telegramAdmins } = require("./bot/team.cjs");
+async function preview() {
+  const config = readConfig(process.env);
+  const api = createApi(config.token, AbortSignal.timeout(7000));
+  const results = await Promise.all(adminSources(config).map(async ({ chat, label }) => {
+    try { return { label, users: (await telegramAdmins(api, chat)).map(member => member.user) }; }
+    catch { return { label, error: "Список недоступен. Проверьте права бота и ID." }; }
+  }));
+  console.log(JSON.stringify({ results, permanent: [...config.adminIds] }));
+}
+preview().catch(error => { console.error(error.message); process.exitCode = 1; });"""
 READY = re.compile(r"^Лис запущен\. Открой @([A-Za-z0-9_]+) в Telegram")
 ALREADY_RUNNING = "Лис уже запущен."
 
@@ -131,22 +176,24 @@ class Launcher:
         self.messages = SimpleQueue()
         self.stop_at = None
         self.stopping = False
-        self.restarting = False
+        self.restart_environment = None
         self.already_running = False
         self.closing = False
         self.username = None
         self.values = {}
-        self.inputs = []
+        self.menu = {}
+        self.group_menu = {}
+        self.catalogue_loaded = False
 
         self.window.title("Лис-проводник")
-        self.window.geometry("690x645")
-        self.window.minsize(585, 580)
+        self.window.geometry("850x760")
+        self.window.minsize(750, 675)
 
         content = ttk.Frame(window, padding=18)
         content.pack(fill="both", expand=True)
         content.columnconfigure(1, weight=1)
-        hint_row = len(FIELDS) + 2
-        content.rowconfigure(hint_row + 2, weight=1)
+        content.rowconfigure(2, weight=2)
+        content.rowconfigure(4, weight=1)
 
         ttk.Label(content, text="Лис-проводник", font=("TkDefaultFont", 20, "bold")).grid(
             row=0, column=0, columnspan=2, sticky="w"
@@ -154,20 +201,37 @@ class Launcher:
         self.status = tk.StringVar(value="Остановлен")
         ttk.Label(content, textvariable=self.status).grid(row=1, column=0, columnspan=2, sticky="w", pady=(1, 12))
 
-        for row, (name, label) in enumerate(FIELDS.items(), start=2):
-            ttk.Label(content, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=4)
-            value = tk.StringVar()
-            self.values[name] = value
-            field = ttk.Entry(content, textvariable=value, show="•" if name == TOKEN_KEY else "")
-            field.grid(row=row, column=1, sticky="ew", pady=4)
-            self.inputs.append(field)
-        ttk.Label(
-            content, text="Для старта нужен токен. /id покажет ID команды, /chatid — ID группы.",
-            wraplength=545,
-        ).grid(row=hint_row, column=0, columnspan=2, sticky="w", pady=(6, 10))
+        notebook = ttk.Notebook(content)
+        notebook.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(0, 12))
+        for title, fields in PAGES.items():
+            panel = ttk.Frame(notebook, padding=12)
+            notebook.add(panel, text=title)
+            panel.columnconfigure(1, weight=1)
+            for row, (name, (label, _)) in enumerate(fields.items()):
+                ttk.Label(panel, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=4)
+                value = self.values[name] = tk.StringVar()
+                if name in OPTIONS:
+                    field = ttk.Combobox(panel, textvariable=value, values=list(OPTIONS[name]), state="readonly")
+                else:
+                    field = ttk.Entry(panel, textvariable=value, show="•" if name == TOKEN_KEY else "")
+                field.grid(row=row, column=1, sticky="ew", pady=4)
+            if title == "Сообщество":
+                self.build_admins(panel, len(fields))
+            if title == "Модерация":
+                ttk.Label(panel, text="Для допуска нужна закрытая группа и приглашение с заявкой (/modinvite).",
+                          wraplength=650).grid(row=len(fields), columnspan=2, sticky="w", pady=8)
+            if title == "Опыт":
+                ttk.Label(panel, text="Опыт начисляется за текстовые сообщения в настроенной группе. "
+                          "Команды, пересылки и повторяющийся текст пропускаются.\n\n"
+                          "Администратор может ответить /xp 20 За помощь с обсуждением. "
+                          "Причина появится в профиле участника.",
+                          wraplength=650).grid(row=len(fields), columnspan=2, sticky="w", pady=8)
+        self.command_panel = ttk.Frame(notebook, padding=12)
+        notebook.add(self.command_panel, text="Команды")
 
         actions = ttk.Frame(content)
-        actions.grid(row=hint_row + 1, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        actions.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        ttk.Button(actions, text="Сохранить", command=self.save).pack(side="left", padx=(0, 8))
         self.start_button = ttk.Button(actions, text="Сохранить и запустить", command=self.start)
         self.start_button.pack(side="left")
         self.stop_button = ttk.Button(actions, text="Остановить", command=self.stop, state="disabled")
@@ -178,10 +242,10 @@ class Launcher:
         self.telegram_button.pack(side="right")
 
         journal = ttk.LabelFrame(content, text="Журнал", padding=8)
-        journal.grid(row=hint_row + 2, column=0, columnspan=2, sticky="nsew")
+        journal.grid(row=4, column=0, columnspan=2, sticky="nsew")
         scrollbar = ttk.Scrollbar(journal)
         scrollbar.pack(side="right", fill="y")
-        self.log = tk.Text(journal, state="disabled", wrap="word", yscrollcommand=scrollbar.set, height=8,
+        self.log = tk.Text(journal, state="disabled", wrap="word", yscrollcommand=scrollbar.set, height=6,
                            background="#17233b", foreground="#eef3ff", borderwidth=0, padx=8, pady=6)
         self.log.pack(side="left", fill="both", expand=True)
         scrollbar.config(command=self.log.yview)
@@ -189,6 +253,47 @@ class Launcher:
         window.protocol("WM_DELETE_WINDOW", self.close)
         self.load_settings()
         window.after(100, self.poll)
+
+    def build_admins(self, panel, row):
+        self.admin_button = ttk.Button(panel, text="Проверить список администраторов", command=self.preview_admins)
+        self.admin_button.grid(row=row, columnspan=2, sticky="w", pady=6)
+        self.admin_list = ttk.Treeview(panel, columns=("source", "name", "id"), show="headings", height=5)
+        for key, title, width in [("source", "Источник", 115), ("name", "Участник", 360), ("id", "Telegram ID", 140)]:
+            self.admin_list.heading(key, text=title)
+            self.admin_list.column(key, width=width, stretch=key == "name")
+        self.admin_list.grid(row=row + 1, column=0, columnspan=2, sticky="nsew")
+        panel.rowconfigure(row + 1, weight=1)
+        scroll = ttk.Scrollbar(panel, orient="vertical", command=self.admin_list.yview)
+        scroll.grid(row=row + 1, column=2, sticky="ns")
+        self.admin_list.configure(yscrollcommand=scroll.set)
+
+    def build_commands(self, catalogue, settings):
+        panel = self.command_panel
+        defaults = catalogue["botCommands"]
+        custom = {item["command"]: item["description"] for item in json.loads(settings[MENU_KEY])} if settings.get(MENU_KEY) else {
+            item["command"]: item["description"] for item in defaults
+        }
+        ttk.Label(panel, text="Меню личного чата · снимите отметку, чтобы скрыть команду из меню").grid(
+            row=0, columnspan=2, sticky="w", pady=(0, 8))
+        for column in range(2):
+            panel.columnconfigure(column, weight=1, uniform="commands")
+        for index, item in enumerate(defaults):
+            name, description = item["command"], item["description"]
+            visible = tk.BooleanVar(value=name in custom)
+            title = tk.StringVar(value=custom.get(name, description))
+            self.menu[name] = visible, title
+            row = ttk.Frame(panel)
+            row.grid(row=1 + index // 2, column=index % 2, sticky="ew", padx=(0, 8), pady=2)
+            ttk.Checkbutton(row, variable=visible, text="/" + name, width=13).pack(side="left")
+            ttk.Entry(row, textvariable=title).pack(side="left", fill="x", expand=True)
+        mod_row = 1 + (len(defaults) + 1) // 2
+        moderation = ttk.LabelFrame(panel, text="Разрешённые команды в группе", padding=6)
+        moderation.grid(row=mod_row, columnspan=2, sticky="ew", pady=(10, 0))
+        disabled = {item.strip() for item in settings.get(DISABLED_KEY, "").split(",")}
+        for index, name in enumerate(catalogue["moderationCommands"]):
+            enabled = self.group_menu[name] = tk.BooleanVar(value=name not in disabled)
+            ttk.Checkbutton(moderation, variable=enabled, text="/" + name).grid(row=index // 5, column=index % 5, sticky="w")
+        self.catalogue_loaded = True
 
     def load_settings(self):
         path = self.root / ".env"
@@ -198,10 +303,18 @@ class Launcher:
                 raise ValueError("Установи Node.js 22.13 или новее, чтобы запустить бота.")
             if path.exists():
                 settings = parse_env(self.node, path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            catalogue = subprocess.check_output(
+                [self.node, "-e", COMMAND_CATALOGUE], cwd=self.root, encoding="utf-8", timeout=5,
+            )
+            self.build_commands(json.loads(catalogue), settings)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
             self.append_log(str(error))
-        for name, field in self.values.items():
-            field.set(settings.get(name, os.environ.get(name, "")))
+        for fields in PAGES.values():
+            for name, (_, default) in fields.items():
+                value = settings.get(name, os.environ.get(name, default))
+                if name in OPTIONS:
+                    value = next((label for label, code in OPTIONS[name].items() if code == (value or default)), value)
+                self.values[name].set(value)
 
     def append_log(self, text):
         self.log.configure(state="normal")
@@ -211,16 +324,70 @@ class Launcher:
         self.log.see("end")
         self.log.configure(state="disabled")
 
-    def start(self):
-        if self.process is not None:
-            return
-        values = {name: value.get().strip() for name, value in self.values.items()}
+    def settings_values(self):
+        values = {name: OPTIONS.get(name, {}).get(field.get(), field.get().strip()) for name, field in self.values.items()}
+        if self.catalogue_loaded:
+            commands = [{"command": name, "description": title.get().strip()} for name, (visible, title) in self.menu.items()
+                        if visible.get()]
+            values[MENU_KEY] = json.dumps(commands, ensure_ascii=False).replace("'", r"\u0027").replace("`", r"\u0060")
+            values[DISABLED_KEY] = ",".join(name for name, enabled in self.group_menu.items() if not enabled.get())
+        return values
+
+    def save(self):
         try:
             if self.node is None:
-                raise ValueError("Установи Node.js 22.13 или новее, чтобы запустить бота.")
+                raise ValueError("Установите Node.js 22.13 или новее.")
+            values = self.settings_values()
             if not values[TOKEN_KEY]:
-                raise ValueError("Вставь токен от @BotFather.")
+                raise ValueError("Укажите токен от @BotFather.")
             environment = save_settings(self.root, self.node, values)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            messagebox.showerror("Настройки не сохранены", str(error), parent=self.window)
+            return None
+        self.append_log("Настройки сохранены. Работающий бот применит их при перезапуске.")
+        return environment
+
+    def preview_admins(self):
+        if not self.node or not self.values[TOKEN_KEY].get().strip():
+            messagebox.showerror("Администраторы", "Укажите токен от @BotFather.", parent=self.window)
+            return
+        values = self.settings_values()
+        self.admin_button.configure(state="disabled")
+        self.admin_list.delete(*self.admin_list.get_children())
+        self.admin_list.insert("", "end", values=("", "Загрузка списка…", ""))
+        Thread(target=self.fetch_admins, args=(values,), daemon=True).start()
+
+    def fetch_admins(self, values):
+        try:
+            result = subprocess.run(
+                [self.node, "-e", PREVIEW_ADMINS], cwd=self.root, env={**os.environ, **values},
+                capture_output=True, encoding="utf-8", timeout=10,
+            )
+            if result.returncode:
+                raise ValueError(result.stderr.strip() or "Не удалось получить список.")
+            data = json.loads(result.stdout)
+            rows = [("Постоянный ID", "Добавлен в настройках", user) for user in data["permanent"]]
+            for source in data["results"]:
+                if "error" in source:
+                    rows.append((source["label"], source["error"], ""))
+                    continue
+                for user in source["users"]:
+                    name = " ".join(user[key] for key in ("first_name", "last_name") if user.get(key))
+                    if user.get("username"):
+                        name += " @" + user["username"]
+                    rows.append((source["label"], name, user["id"]))
+            self.messages.put(("admins", rows or [("", "Источники не настроены или список пуст.", "")]))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.messages.put(("admins", [("", str(error), "")]))
+
+    def start(self, environment=None):
+        if self.process is not None:
+            return
+        if environment is None:
+            environment = self.save()
+        if environment is None:
+            return
+        try:
             if restart_active_service(self.root):
                 self.status.set("Запрошен перезапуск службы Лиса")
                 self.append_log("Лис уже работает через systemd. Служба применит сохранённые настройки при перезапуске.")
@@ -243,13 +410,8 @@ class Launcher:
         self.stop_button.configure(state="normal")
         self.restart_button.configure(state="normal")
         self.telegram_button.configure(state="disabled")
-        self.set_fields("disabled")
         self.append_log("Запускаю бота…")
-        Thread(target=self.read_output, args=(self.process, values[TOKEN_KEY]), daemon=True).start()
-
-    def set_fields(self, state):
-        for entry in self.inputs:
-            entry.configure(state=state)
+        Thread(target=self.read_output, args=(self.process, environment[TOKEN_KEY]), daemon=True).start()
 
     def read_output(self, process, token):
         with process.stdout as output:
@@ -263,6 +425,13 @@ class Launcher:
                 message = self.messages.get_nowait()
             except Empty:
                 break
+            if isinstance(message, tuple):
+                _, rows = message
+                self.admin_list.delete(*self.admin_list.get_children())
+                for row in rows:
+                    self.admin_list.insert("", "end", values=row)
+                self.admin_button.configure(state="normal")
+                continue
             if isinstance(message, int):
                 self.process_ended(message)
                 if self.closing:
@@ -306,14 +475,14 @@ class Launcher:
         self.stop_button.configure(state="disabled")
         self.restart_button.configure(state="disabled")
         self.telegram_button.configure(state="disabled")
-        self.set_fields("normal")
-        if self.restarting:
-            self.restarting = False
-            self.start()
+        if self.restart_environment is not None:
+            environment, self.restart_environment = self.restart_environment, None
+            self.start(environment)
 
     def restart(self):
-        self.restarting = True
-        self.stop()
+        self.restart_environment = self.save()
+        if self.restart_environment is not None:
+            self.stop()
 
     def stop(self):
         if self.process is None or self.stopping:

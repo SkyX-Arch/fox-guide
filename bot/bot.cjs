@@ -9,18 +9,23 @@ const { botCommands, commandScreens, startScreens, consumeText, showPage } = req
 const { startMiniAppApi } = require("./mini-app.cjs");
 const { publicProxyConfig, startPublicProxy } = require("./public-proxy.cjs");
 const { groupCommand, handleJoin, handleConsent } = require("./moderation.cjs");
-const { setPoll } = require("./engagement.cjs");
+const { setPoll, scoreMessage } = require("./engagement.cjs");
+const { communitySettings } = require("./settings.cjs");
+const { teamDirectory } = require("./team.cjs");
 
-async function handleUpdate(update, api, config, store, username) {
+async function handleUpdate(update, api, config, store, username, team) {
   if (update.chat_join_request) return handleJoin(update.chat_join_request, api, config, store);
   const callback = update.callback_query;
   if (callback?.data?.startsWith("gate:")) return handleConsent(callback, api, config, store);
   const message = callback?.message ?? update.message;
-  if (!callback && message?.chat?.type !== "private" && message) return groupCommand(message, api, config, store, username);
+  if (!callback && message?.chat?.type !== "private" && message) {
+    scoreMessage(message, config, store);
+    return groupCommand(message, api, config, store, username);
+  }
   const user = (callback?.from ?? message?.from)?.id;
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user) || user !== message.chat.id) return;
 
-  const context = { user, store, config, admin: config.adminIds.has(user) };
+  const context = { user, store, config, admin: config.adminIds.has(user) || Boolean(team?.has(user)) };
   let result;
   if (callback) {
     try {
@@ -107,6 +112,7 @@ async function runBot(api, config, store, signal, log = console) {
   let registered = false;
   let delay = 1000;
   const allowedUpdates = ["message", "callback_query"];
+  const team = teamDirectory(api, config, log);
   if (config.modChatId) allowedUpdates.push("chat_join_request");
   while (!signal.aborted) {
     try {
@@ -118,14 +124,15 @@ async function runBot(api, config, store, signal, log = console) {
         offset, timeout: registered ? 25 : 1, allowed_updates: allowedUpdates
       });
       if (!registered && !signal.aborted) {
-        await api("setMyCommands", { commands: botCommands, scope: { type: "all_private_chats" } });
+        await api("setMyCommands", { commands: config.commandMenu ?? botCommands, scope: { type: "all_private_chats" } });
         registered = true;
         log.info(`Лис запущен. Открой @${username} в Telegram и отправь /start.`);
       }
+      if (!signal.aborted) await team.refresh();
       for (const update of updates) {
         if (signal.aborted) break;
         try {
-          await handleUpdate(update, api, config, store, username);
+          await handleUpdate(update, api, config, store, username, team);
         } catch (error) {
           if (![400, 403].includes(error.code)) throw error;
           log.warn(`Telegram отклонил ответ на обновление ${update.update_id} (${error.code}).`);
@@ -178,13 +185,15 @@ function readConfig(env) {
   if (port && (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535 || !webAppUrl)) {
     throw new Error("Для локального API укажи TELEGRAM_API_PORT от 1 до 65535 и адрес TELEGRAM_WEB_APP_URL.");
   }
+  const modChatId = modChat ? Number(modChat) : undefined;
+  const rulesUrl = httpsSetting(env, "TELEGRAM_RULES_URL");
   return {
-    token, contact, adminIds, timeZone, modChatId: modChat ? Number(modChat) : undefined,
+    token, contact, adminIds, timeZone, modChatId,
     databasePath: env.TELEGRAM_DB_PATH?.trim() ? resolve(env.TELEGRAM_DB_PATH.trim()) : join(__dirname, "..", "data", "fox.sqlite"),
     webAppUrl, apiPort: port ? Number(port) : undefined,
     publicProxy: publicProxyConfig(env.TELEGRAM_PUBLIC_API_IP?.trim(), Number(port)),
-    rulesUrl: httpsSetting(env, "TELEGRAM_RULES_URL"),
-    chatUrl: httpsSetting(env, "TELEGRAM_CHAT_URL")
+    rulesUrl, chatUrl: httpsSetting(env, "TELEGRAM_CHAT_URL"),
+    ...communitySettings(env, botCommands, modChatId, rulesUrl)
   };
 }
 
@@ -213,6 +222,10 @@ async function main() {
     if (stop.signal.aborted) return;
     mkdirSync(dirname(config.databasePath), { recursive: true, mode: 0o700 });
     store = openStore(config.databasePath);
+    if (config.gate !== "chat") {
+      const desired = config.gate === "on" ? new URL(config.rulesUrl).href : null;
+      if ((store.modSettings(config.modChatId)?.rules_url ?? null) !== desired) store.setRules(config.modChatId, desired);
+    }
     if (config.apiPort) {
       server = await startMiniAppApi(config, store, api);
       console.info(`API Mini App слушает http://127.0.0.1:${config.apiPort}.`);
@@ -267,4 +280,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { handleUpdate, runBot, readConfig };
+module.exports = { handleUpdate, runBot, readConfig, createApi };

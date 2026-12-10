@@ -173,7 +173,7 @@ function profile() {
       : "Прогресс, ответы и записи на встречи доступны в твоём профиле в Telegram.",
     telegramButton("Профиль в Telegram", "profile"));
   }
-  const { steps, polls, meetings, bookmarks } = remoteProfile;
+  const { steps, polls, meetings, bookmarks, chatXp, grantXp, messages, chatDays, recentGrants } = remoteProfile;
   const progress = communityProgress(remoteProfile);
   return `<section class="subpage profile-page">
     <a class="back text-link" href="#home"><span aria-hidden="true">←</span> На главную</a>
@@ -203,9 +203,11 @@ function profile() {
         </div>
         ${progress.next ? `<progress value="${progress.points - progress.minimum}" max="${progress.next - progress.minimum}" aria-label="Прогресс до следующего уровня"></progress>
           <p>До следующего уровня осталось ${progress.next - progress.points} баллов.</p>` : ""}
-        <p>10 баллов за каждый первый шаг и 5 баллов за каждый день с ответом на опрос.</p>
+        <p>Первые шаги · ${steps * 10} · Опросы · ${polls * 5} · Чат · ${chatXp} · От команды · ${grantXp}</p>
+        ${messages ? `<p>Сообщений с опытом · ${messages} за ${chatDays} дн.</p>` : ""}
       </div>
-      <h2>Достижения</h2>
+      ${recentGrants.length ? '<h2>Начисления от команды</h2><ul class="profile-grants"></ul>' : ""}
+      <h2>Достижения · ${progress.achievements.filter(item => item.earned).length} из ${progress.achievements.length}</h2>
       <ul class="profile-achievements">
         ${progress.achievements.map(item => `<li class="${item.earned ? "earned" : ""}">
           <span aria-hidden="true">${item.earned ? "✦" : "◇"}</span>
@@ -218,6 +220,20 @@ function profile() {
       </div>
     </section>
   </section>`;
+}
+
+function showProfileGrants(grants) {
+  const list = main.querySelector(".profile-grants");
+  if (!list) return;
+  for (const { points, reason } of grants) {
+    const item = document.createElement("li");
+    const value = document.createElement("strong");
+    value.textContent = `+${points}`;
+    const label = document.createElement("span");
+    label.textContent = reason;
+    item.append(value, label);
+    list.append(item);
+  }
 }
 
 function showProfileIdentity(identity) {
@@ -275,7 +291,10 @@ function render(focus = false) {
   };
   const current = Object.hasOwn(screens, view) ? view : "home";
   main.innerHTML = screens[current]();
-  if (current === "profile") showProfileIdentity(remoteProfile?.identity);
+  if (current === "profile") {
+    showProfileIdentity(remoteProfile?.identity);
+    showProfileGrants(remoteProfile?.recentGrants);
+  }
   if (current === "article" && item?.source) void showArticleText(item, main.querySelector(".article-text"));
   const active = ({ route: "sections", article: "materials" })[current] ?? current;
   for (const link of document.querySelectorAll("[data-nav]")) {

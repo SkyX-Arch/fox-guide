@@ -1,5 +1,6 @@
 "use strict";
 
+const { isAdmin } = require("./team.cjs");
 const sanctions = new Set(["warn", "warns", "unwarn", "mute", "unmute", "ban", "unban", "kick", "modexempt", "modunexempt"]);
 const settingsCommands = new Set(["chatid", "modsettings", "modrules", "modinvite", "modpoll"]);
 const groupTypes = new Set(["group", "supergroup"]);
@@ -10,7 +11,6 @@ const permissions = [
   "can_change_info", "can_invite_users", "can_pin_messages", "can_manage_topics", "can_edit_tag"
 ];
 
-const isAdmin = member => ["creator", "administrator"].includes(member?.status);
 const can = (member, permission) => member.status === "creator" || Boolean(member[permission]);
 const unixNow = () => Math.floor(Date.now() / 1000);
 
@@ -113,12 +113,12 @@ async function applyGroupAction(command, target, payload, api) {
 
 async function groupCommand(message, api, config, store, username) {
   if (!groupTypes.has(message.chat?.type) || !message.text?.startsWith("/") ||
-      message.sender_chat || !Number.isSafeInteger(message.from?.id)) return;
+      message.sender_chat || message.from?.is_bot || !Number.isSafeInteger(message.from?.id)) return;
   const match = message.text.match(/^\/([a-z_]+)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
   if (!match) return;
   const command = match[1].toLowerCase();
   if (match[2] && match[2].toLowerCase() !== username.toLowerCase()) return;
-  if (!settingsCommands.has(command) && !sanctions.has(command)) return;
+  if (!settingsCommands.has(command) && !sanctions.has(command) && command !== "xp") return;
 
   const chat = message.chat.id;
   const admin = message.from.id;
@@ -134,6 +134,24 @@ async function groupCommand(message, api, config, store, username) {
     const actor = await api("getChatMember", { chat_id: chat, user_id: admin });
     if (!isAdmin(actor)) return;
     if (command === "chatid") return say(`ID этого чата: ${chat}`);
+    if (config.disabledCommands?.has(command)) return say("Эта команда отключена в настройках Лиса.");
+    const argument = match[3]?.trim() ?? "";
+    if (command === "xp") {
+      const { user, remainder } = targetFrom(message, argument);
+      const match = remainder?.match(/^(\d+)\s+([\s\S]+)$/);
+      const points = Number(match?.[1]);
+      const reason = match?.[2].trim();
+      const maximum = config.xpManualMax ?? 100;
+      if (!user || !Number.isSafeInteger(points) || points < 1 || points > maximum || !reason || reason.length > 200) {
+        return say(`Ответь на сообщение командой /xp <1–${maximum}> <причина> или укажи ID перед баллами. Причина — до 200 символов.`);
+      }
+      if (user === admin) return say("Начислять опыт себе нельзя.");
+      const recipient = await api("getChatMember", { chat_id: chat, user_id: user });
+      if (recipient.user?.is_bot || !["creator", "administrator", "member", "restricted"].includes(recipient.status) ||
+          (recipient.status === "restricted" && !recipient.is_member)) return say("Начислять опыт можно участникам этой группы.");
+      if (!store.grantExperience(chat, message.message_id, user, admin, points, reason)) return;
+      return say(`Начислено ${points} опыта. Причина появится в профиле участника.`);
+    }
     if (command === "modpoll") {
       return say("Опрос дня открыт. Выбери вариант в личном чате с Лисом.", [[
         { text: "Проголосовать", url: `https://t.me/${username}?start=poll` }
@@ -144,19 +162,21 @@ async function groupCommand(message, api, config, store, username) {
       return say("Для этой команды нужны соответствующие права администратора Telegram.");
     }
 
-    const argument = match[3]?.trim() ?? "";
     const rules = store.modSettings(chat);
     if (command === "modsettings") {
       return say([
         `Допуск по правилам: ${rules?.rules_url ? `включён · версия ${rules.revision}` : "выключен"}`,
         "Настройка: /modrules <HTTPS-ссылка> · /modrules off · /modinvite",
-        "Санкции: /warn · /warns · /unwarn · /mute <минуты> · /unmute · /ban · /unban · /kick",
-        "Интерактив: /modpoll",
+        "Санкции: /warn · /warns · /unwarn · /mute [минуты] · /unmute · /ban · /unban · /kick",
+        `Мут по умолчанию: ${config.defaultMute ?? 60} мин. Автомут: ${config.warnThreshold ? `после ${config.warnThreshold} предупреждений на ${config.warningMute} мин.` : "выключен"}`,
+        "Интерактив: /modpoll · /xp <баллы> <причина>",
         "Исключения из допуска: /modexempt · /modunexempt",
+        ...(config.disabledCommands?.size ? [`Отключены в настройках: ${[...config.disabledCommands].map(name => `/${name}`).join(", ")}`] : []),
         "Для санкции укажи числовой ID или ответь на сообщение участника."
       ].join("\n"));
     }
     if (command === "modrules") {
+      if (config.gate && config.gate !== "chat") return say("Допуск управляется настройками Лиса. Измени режим в окне запуска.");
       const url = argument === "off" ? null : rulesUrl(argument);
       if (argument !== "off" && !url) return say("Используй /modrules <HTTPS-ссылка> или /modrules off.");
       if (rules?.rules_url !== url) store.setRules(chat, url);
@@ -192,19 +212,27 @@ async function groupCommand(message, api, config, store, username) {
 
     if (command === "mute") {
       const [duration] = target.remainder.split(/\s+/, 1);
-      target.minutes = Number(duration);
-      if (!/^\d+$/.test(duration) || target.minutes < 1 || target.minutes > 10080) {
-        return say("Укажи длительность мута от 1 до 10 080 минут.");
+      target.minutes = config.defaultMute ?? 60;
+      if (/^[+-]?\d+$/.test(duration)) {
+        target.minutes = Number(duration);
+        if (target.minutes < 1 || target.minutes > 10080) return say("Укажи длительность мута от 1 до 10 080 минут.");
+        target.remainder = target.remainder.slice(duration.length).trim();
       }
-      target.remainder = target.remainder.slice(duration.length).trim();
+    }
+    if (config.requireReason && ["warn", "mute", "ban", "kick"].includes(command) && !target.remainder) {
+      return say("Добавь причину наказания после команды.");
     }
     if (command === "kick" && !["member", "restricted"].includes(member.status)) {
       return say("Исключить можно только участника группы.");
     }
     if (command === "unmute" && member.status !== "restricted") return say("У участника нет индивидуальных ограничений.");
-    await applyGroupAction(command, target, { chat_id: chat, user_id: target.user }, api);
+    const payload = { chat_id: chat, user_id: target.user };
+    const autoMute = command === "warn" && message.chat.type === "supergroup" && member.status === "member" &&
+      config.warnThreshold > 0 && store.warns(chat, target.user) + 1 === config.warnThreshold;
+    await applyGroupAction(autoMute ? "mute" : command, autoMute ? { minutes: config.warningMute } : target, payload, api);
     store.recordModAction(chat, message.message_id, target.user, admin, command, target.remainder.slice(0, 500));
-    if (command === "warn") return say(`Предупреждение записано. Всего у ${target.user}: ${store.warns(chat, target.user)}.`);
+    if (command === "warn") return say(`Предупреждение записано. Всего у ${target.user}: ${store.warns(chat, target.user)}.` +
+      (autoMute ? ` Достигнут порог предупреждений. Мут на ${config.warningMute} мин.` : ""));
     if (command === "unwarn") return say(`Одно предупреждение снято. Осталось: ${store.warns(chat, target.user)}.`);
     const status = {
       mute: `Мут на ${target.minutes} мин.`, unmute: "Ограничения сняты.", ban: "Участник заблокирован.",
