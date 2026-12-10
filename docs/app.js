@@ -8,6 +8,7 @@ let connectionState = (launchTicket || foxConfig.apiOrigin) && location.protocol
 let bookmarkClient;
 let remoteSaves = [];
 let remoteProfile;
+let ineiMotion;
 let syncBusy = false;
 let syncError = "";
 let remotePoll;
@@ -26,11 +27,11 @@ const arrow = '<span class="arrow" aria-hidden="true">→</span>';
 const bookmark = '<span class="bookmark" aria-hidden="true"></span>';
 const escapeText = articleMarkdown.utils.escapeHtml;
 const mascotMoods = [
-  { minimum: 0, id: "rest", title: "Спокойное настроение", line: "Устраивайся поудобнее. Можно просто заглянуть и побыть здесь.", wave: "тихонько кивает." },
-  { minimum: 1, id: "hello", title: "Рад встрече", line: "Здорово, что ты сегодня заглянул в разговор. Передаю тебе привет!", wave: "радостно подпрыгивает." },
-  { minimum: 2, id: "curious", title: "Любопытничает", line: "Сегодня у тебя уже были разговоры. Что из них запомнилось больше всего?", wave: "наклоняет голову и прислушивается." },
-  { minimum: 4, id: "playful", title: "Игривое настроение", line: "Рад был видеть тебя в чате. Заглянем в опрос или побудем здесь ещё немного?", wave: "делает два весёлых прыжка." },
-  { minimum: 6, id: "cozy", title: "Уютное настроение", line: "Столько всего сегодня обсудили. Можно выдохнуть и сохранить то, к чему хочется вернуться.", wave: "устраивается поудобнее." }
+  { minimum: 0, id: "rest", title: "Спокойное настроение", line: "Я немного соскучился. Рад, что ты заглянул. Посидим вместе?" },
+  { minimum: 1, id: "hello", title: "Рад встрече", line: "Я заметил тебя сегодня в чате и захотел махнуть лапой!" },
+  { minimum: 2, id: "curious", title: "Любопытничает", line: "Я весь внимание. Что тебе сегодня больше всего запомнилось в чате?" },
+  { minimum: 4, id: "playful", title: "Игривое настроение", line: "Я сегодня такой бодрый! Заглянем в опрос или ещё поболтаем?" },
+  { minimum: 6, id: "cozy", title: "Уютное настроение", line: "Мне так уютно после наших разговоров. Давай немного выдохнем." }
 ];
 
 function mascotMood() {
@@ -49,6 +50,7 @@ function updateMascot() {
     hero.dataset.mood = mood.id;
     hero.querySelector("[data-mood-label]").textContent = mood.title;
     hero.querySelector("[data-mood-line]").textContent = mood.line;
+    ineiMotion?.refresh();
   }
 }
 
@@ -56,12 +58,16 @@ function mascotHero() {
   const mood = mascotMood();
   return `<section class="mascot-hero" data-mood="${mood.id}" aria-labelledby="mascot-title">
     <div class="mascot-copy">
-      <p class="eyebrow">${mascotName} · маскот сообщества</p>
+      <p class="eyebrow">${mascotName}</p>
       <h1 id="mascot-title">Хорошо, что ты здесь</h1>
       <div class="mascot-greeting" aria-live="polite">
         <p class="mascot-mood" data-mood-label>${mood.title}</p>
         <p class="mascot-line" data-mood-line>${mood.line}</p>
       </div>
+      <details class="mascot-hint">
+        <summary>От чего зависит моё настроение?</summary>
+        <p>Оно меняется, когда ты общаешься в чате в течение дня. А просто заглянуть ко мне можно в любое время.</p>
+      </details>
       <div class="link-actions">
         <button class="button primary" type="button" data-mascot-wave>Махнуть лапой</button>
         <a class="button secondary" href="#profile">Мой профиль ${arrow}</a>
@@ -72,6 +78,7 @@ function mascotHero() {
       <span class="mascot-glint glint-top">✧</span>
       <span class="mascot-glint glint-bottom">✦</span>
       <img class="mascot-sprite" src="mascot.webp" width="1254" height="1254" alt="">
+      <canvas class="mascot-sprite" hidden></canvas>
     </div>
   </section>`;
 }
@@ -435,8 +442,11 @@ function render(focus = false) {
     contact
   };
   const current = Object.hasOwn(screens, view) ? view : "home";
+  ineiMotion?.destroy();
   main.innerHTML = screens[current]();
-  if (current === "home") updateMascot();
+  const scene = main.querySelector(".mascot-scene");
+  ineiMotion = scene ? createIneiMotion(scene) : null;
+  if (scene) updateMascot();
   if (current === "profile") {
     showProfileIdentity(remoteProfile?.identity);
     showProfileGrants(remoteProfile?.recentGrants);
@@ -538,11 +548,8 @@ main.addEventListener("click", async event => {
   const button = event.target.closest("button");
   if (!button) return;
   if (button.hasAttribute("data-mascot-wave")) {
-    const sprite = main.querySelector(".mascot-sprite");
-    sprite.classList.add("restarting");
-    void sprite.offsetWidth;
-    sprite.classList.remove("restarting");
-    notify(`${mascotName} ${mascotMood().wave}`);
+    const waved = await ineiMotion?.wave();
+    if (button.isConnected) notify(waved ? `${mascotName} машет лапой в ответ 🐾` : `${mascotName} передаёт тебе привет 🐾`);
     return;
   }
   const { topic: chosenTopic, save } = button.dataset;

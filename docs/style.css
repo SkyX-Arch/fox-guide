@@ -79,17 +79,22 @@ h1 { margin: 0; font-size: clamp(2.4rem, 4.7vw, 4.15rem); letter-spacing: -.067e
 .mascot-copy { min-width: 0; position: relative; z-index: 1; }
 .mascot-copy > .eyebrow { color: #c4d6fa; }
 .mascot-copy h1 { margin: 13px 0 19px; max-width: 14ch; text-wrap: balance; }
-.mascot-greeting { margin: 0 0 22px; }
+.mascot-greeting { position: relative; width: fit-content; max-width: 39ch; margin: 0 0 12px;
+  padding: 11px 15px; border: 1px solid #526fa5; border-radius: 17px; background: #192944; }
+.mascot-greeting::after { position: absolute; content: ""; top: 24px; right: -6px; width: 10px; height: 10px;
+  border: solid #526fa5; border-width: 1px 1px 0 0; background: inherit; transform: rotate(45deg); }
 .mascot-mood { display: inline-block; margin: 0 0 8px; padding: 6px 11px; border: 1px solid #879dd7; border-radius: 20px;
   color: #d7e4ff; background: #1d304d; font-weight: 700; font-size: .82rem; }
 .mascot-line { color: #c5d3eb; line-height: 1.55; max-width: 38ch; margin: 0; }
+.mascot-hint { margin: 0 0 18px; color: #bed4ff; font-size: .85rem; }
+.mascot-hint summary { width: fit-content; min-height: 24px; cursor: pointer; }
+.mascot-hint p { max-width: 42ch; margin: 6px 0 0; color: #c5d3eb; line-height: 1.5; }
 .mascot-scene { position: relative; justify-self: center; width: min(100%, 365px); aspect-ratio: 1; }
 .mascot-ring { position: absolute; inset: 9%; border-radius: 50%; border: 1px solid #c1d9ff4f;
   background: radial-gradient(circle at 50% 46%, var(--mascot-light), #324e82 70%, #243860);
   box-shadow: 0 0 50px #638af233, 0 0 0 12px #9fb3e514; }
 .mascot-sprite { position: absolute; inset: 0; width: 100%; height: auto; filter: drop-shadow(0 11px 16px #08152d7f);
   transform-origin: 50% 84%; animation: var(--mascot-motion) both; }
-.mascot-sprite.restarting { animation: none; }
 .mascot-glint { position: absolute; z-index: 1; color: #dae9ff; font-size: 1.35rem; }
 .glint-top { top: 16%; right: 12%; }
 .glint-bottom { bottom: 23%; left: 10%; font-size: .85rem; }
@@ -277,6 +282,7 @@ a:hover .arrow { transform: translateX(3px); }
   .mascot-hero { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .mascot-scene { grid-row: 1; width: min(72%, 250px); }
   .mascot-copy h1 { font-size: clamp(2rem, 7.4vw, 3.25rem); }
+  .mascot-greeting::after { inset: -6px auto auto 24px; transform: rotate(-45deg); }
   .route-grid, .material-grid { grid-template-columns: 1fr; gap: 10px; }
   .route-card { min-height: 86px; padding: 13px 35px 13px 62px; justify-content: center; }
   .route-card .tile-icon { position: absolute; left: 13px; top: 15px; }

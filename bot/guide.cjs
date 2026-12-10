@@ -200,7 +200,7 @@ function showPage(name, context) {
       ];
       if (config.webAppUrl) rows.push([{ text: "Открыть мини-приложение", web_app: { url: launchUrl(config, user) } }]);
       if (admin) rows.push([button("Панель команды", "admin")]);
-      return screen(`🦊 Привет! Я ${mascotName}, маскот сообщества «В своей шкуре». Рад, что ты здесь. Чем займёмся?`, rows);
+      return screen(`🦊 Привет! Я ${mascotName}. Рад, что ты здесь. Чем займёмся?`, rows);
     }
     case "help":
       return screen(`Команды Инея\n\n${(config.commandMenu ?? botCommands).map(({ command, description }) =>
