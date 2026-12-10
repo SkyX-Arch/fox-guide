@@ -53,7 +53,7 @@ function validLaunch(ticket, user, ip, key, now = Math.floor(Date.now() / 1000))
   }
 }
 
-function startPublicProxy(config) {
+function startPublicProxy(config, onExit) {
   const localCaddy = join(root, "data", "tools", "caddy");
   const binary = existsSync(localCaddy) ? localCaddy : "caddy";
   const storage = join(root, "data", "proxy");
@@ -74,9 +74,9 @@ function startPublicProxy(config) {
   let stopping = false;
   const closed = new Promise(resolve => {
     child.once("error", () => console.error("HTTPS-прокси не запустился. Проверь, установлен ли Caddy."));
-    child.once("spawn", () => console.info("Caddy запущен на TCP 8443. Подробности выпуска сертификата — в журнале Caddy."));
+    child.once("spawn", () => console.info("Запускаю Caddy для HTTPS на TCP 8443."));
     child.once("close", code => {
-      if (!stopping) console.error(`HTTPS-прокси остановился (код ${code}). Проверь журнал Caddy.`);
+      if (!stopping) onExit();
       resolve();
     });
   });

@@ -7,6 +7,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 import re
 import shutil
+import signal
 import subprocess
 from tempfile import NamedTemporaryFile
 from threading import Thread
@@ -35,6 +36,7 @@ VALIDATE_CONFIG = """try {
   process.exitCode = 1;
 }"""
 READY = re.compile(r"^Лис запущен\. Открой @([A-Za-z0-9_]+) в Telegram")
+ALREADY_RUNNING = "Лис уже запущен."
 
 
 def parse_env(node, source):
@@ -98,6 +100,28 @@ def save_settings(root, node, values):
     return {**os.environ, **values}
 
 
+def restart_active_service(root):
+    systemctl = shutil.which("systemctl")
+    if systemctl is None:
+        return False
+    service = [systemctl, "--user"]
+    unit = "fox-guide.service"
+    result = subprocess.run(
+        [*service, "show", unit, "-p", "ActiveState", "-p", "WorkingDirectory"],
+        capture_output=True, encoding="utf-8", timeout=3,
+    )
+    properties = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if (result.returncode or properties.get("ActiveState") not in {"active", "activating"}
+            or properties.get("WorkingDirectory") != str(root)):
+        return False
+    result = subprocess.run(
+        [*service, "--no-block", "restart", unit], capture_output=True, encoding="utf-8", timeout=3,
+    )
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "Не удалось перезапустить службу Лиса.")
+    return True
+
+
 class Launcher:
     def __init__(self, window, root=ROOT):
         self.window = window
@@ -107,6 +131,8 @@ class Launcher:
         self.messages = SimpleQueue()
         self.stop_at = None
         self.stopping = False
+        self.restarting = False
+        self.already_running = False
         self.closing = False
         self.username = None
         self.values = {}
@@ -146,6 +172,8 @@ class Launcher:
         self.start_button.pack(side="left")
         self.stop_button = ttk.Button(actions, text="Остановить", command=self.stop, state="disabled")
         self.stop_button.pack(side="left", padx=8)
+        self.restart_button = ttk.Button(actions, text="Перезапустить", command=self.restart, state="disabled")
+        self.restart_button.pack(side="left")
         self.telegram_button = ttk.Button(actions, text="Открыть бота", command=self.open_bot, state="disabled")
         self.telegram_button.pack(side="right")
 
@@ -193,11 +221,16 @@ class Launcher:
             if not values[TOKEN_KEY]:
                 raise ValueError("Вставь токен от @BotFather.")
             environment = save_settings(self.root, self.node, values)
+            if restart_active_service(self.root):
+                self.status.set("Запрошен перезапуск службы Лиса")
+                self.append_log("Лис уже работает через systemd. Служба применит сохранённые настройки при перезапуске.")
+                return
             self.process = subprocess.Popen(
                 [self.node, "--env-file=.env", "bot/bot.cjs"],
                 cwd=self.root, env=environment, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace",
+                start_new_session=os.name == "posix",
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             messagebox.showerror("Лис не запустился", str(error), parent=self.window)
@@ -205,8 +238,10 @@ class Launcher:
 
         self.status.set("Запускается…")
         self.username = None
+        self.already_running = False
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
+        self.restart_button.configure(state="normal")
         self.telegram_button.configure(state="disabled")
         self.set_fields("disabled")
         self.append_log("Запускаю бота…")
@@ -234,6 +269,8 @@ class Launcher:
                     return
                 break
             self.append_log(message)
+            if message.startswith(ALREADY_RUNNING):
+                self.already_running = True
             ready = READY.match(message)
             if ready and not self.stopping:
                 self.username = ready[1]
@@ -244,12 +281,21 @@ class Launcher:
             self.stop_at = None
             if self.process.poll() is None:
                 self.append_log("Процесс долго не отвечает. Завершаю его.")
-                self.process.kill()
+                try:
+                    if os.name == "posix":
+                        os.killpg(self.process.pid, signal.SIGKILL)
+                    else:
+                        self.process.kill()
+                except ProcessLookupError:
+                    pass
         self.window.after(100, self.poll)
 
     def process_ended(self, code):
-        self.status.set("Остановлен" if self.stopping or not code else f"Ошибка процесса · код {code}")
-        self.append_log("Бот остановлен." if self.stopping or not code else f"Процесс завершился с кодом {code}.")
+        if self.already_running:
+            self.status.set("Лис уже запущен в другом процессе")
+        else:
+            self.status.set("Остановлен" if self.stopping or not code else f"Ошибка процесса · код {code}")
+            self.append_log("Бот остановлен." if self.stopping or not code else f"Процесс завершился с кодом {code}.")
         self.process = None
         self.stopping = False
         self.stop_at = None
@@ -258,8 +304,16 @@ class Launcher:
             return
         self.start_button.configure(state="normal")
         self.stop_button.configure(state="disabled")
+        self.restart_button.configure(state="disabled")
         self.telegram_button.configure(state="disabled")
         self.set_fields("normal")
+        if self.restarting:
+            self.restarting = False
+            self.start()
+
+    def restart(self):
+        self.restarting = True
+        self.stop()
 
     def stop(self):
         if self.process is None or self.stopping:
@@ -267,6 +321,7 @@ class Launcher:
         self.stopping = True
         self.status.set("Останавливается…")
         self.stop_button.configure(state="disabled")
+        self.restart_button.configure(state="disabled")
         self.telegram_button.configure(state="disabled")
         self.stop_at = monotonic() + 6
         self.process.terminate()

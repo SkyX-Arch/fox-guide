@@ -24,7 +24,7 @@ https://{$FOX_PUBLIC_IP} {
 		}
 	}
 
-	@api path /api/v1/profile /api/v1/bookmarks /api/v1/bookmarks/*
+	@api path /api/v1/profile /api/v1/profile/photo /api/v1/bookmarks /api/v1/bookmarks/*
 	handle @api {
 		reverse_proxy 127.0.0.1:{$FOX_API_PORT} {
 			header_up X-Fox-Client-IP {remote_host}

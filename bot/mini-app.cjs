@@ -5,10 +5,12 @@ const { createServer } = require("node:http");
 const { isIP } = require("node:net");
 const { materials } = require("../docs/content.js");
 const { validLaunch } = require("./public-proxy.cjs");
+const { telegramProfilePhoto } = require("./profile-photo.cjs");
 
 const articleIds = new Set(materials.map(item => item.id));
 const path = "/api/v1/bookmarks";
 const profilePath = "/api/v1/profile";
+const photoPath = "/api/v1/profile/photo";
 const sessionLifetime = 3600;
 
 function requestLimit(max, maxClients) {
@@ -62,7 +64,7 @@ function profileIdentity(user) {
   return { displayName, username, avatarUrl: telegramPhoto ? photo.href : "" };
 }
 
-function miniAppHandler(config, store) {
+function miniAppHandler(config, store, telegramApi) {
   const origin = new URL(config.webAppUrl).origin;
   const secret = createHmac("sha256", "WebAppData").update(config.token).digest();
   const publicKey = config.publicProxy && createPublicKey(config.publicProxy.launchKey);
@@ -78,7 +80,7 @@ function miniAppHandler(config, store) {
       return response.end(request.method === "HEAD" ? undefined : JSON.stringify({ ok: true }));
     }
 
-    const send = (status, body) => {
+    const send = (status, body, contentType = "application/json; charset=utf-8") => {
       response.writeHead(status, {
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
@@ -91,22 +93,23 @@ function miniAppHandler(config, store) {
           Vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
         }),
         ...(request.method !== "OPTIONS" && { Vary: "Origin" }),
-        ...(body && { "Content-Type": "application/json; charset=utf-8" })
+        ...(body && { "Content-Type": contentType })
       });
-      response.end(body ? JSON.stringify(body) : undefined);
+      response.end(contentType === "image/jpeg" ? body : body ? JSON.stringify(body) : undefined);
     };
 
     if (request.headers.origin !== origin) return send(403, { error: "origin" });
     const url = request.url;
     const article = url.startsWith(`${path}/`) ? url.slice(path.length + 1) : undefined;
-    if (url !== path && url !== profilePath && !articleIds.has(article)) return send(404, { error: "not_found" });
+    const list = url === path || url === profilePath || url === photoPath;
+    if (!list && !articleIds.has(article)) return send(404, { error: "not_found" });
     const clientIp = request.headers["x-fox-client-ip"];
     if (publicKey && !allowClient(typeof clientIp === "string" && isIP(clientIp) ? clientIp : request.socket?.remoteAddress)) {
       return send(429, { error: "rate_limit" });
     }
     if (request.method === "OPTIONS") return send(204);
 
-    const read = (url === path || url === profilePath) && request.method === "GET";
+    const read = list && request.method === "GET";
     const add = article && request.method === "PUT";
     const remove = article && request.method === "DELETE";
     if (!read && !add && !remove) return send(405, { error: "method" });
@@ -121,6 +124,13 @@ function miniAppHandler(config, store) {
       return send(401, { error: "telegram_session" });
     }
     if (publicKey && !allowUser(user)) return send(429, { error: "rate_limit" });
+    if (url === photoPath) {
+      if (!telegramApi) return send(204);
+      const signal = AbortSignal.timeout(6000);
+      return telegramProfilePhoto(user, (method, params) => telegramApi(method, params, signal), config.token, signal)
+        .then(({ status, body }) => send(status, body, "image/jpeg"),
+          error => send([400, 403].includes(error.code) ? 204 : 502));
+    }
     try {
       if (url === profilePath) return send(200, { profile: store.profile(user), identity: profileIdentity(account) });
       if (add) store.join(user);
@@ -132,9 +142,9 @@ function miniAppHandler(config, store) {
   };
 }
 
-function startMiniAppApi(config, store) {
+function startMiniAppApi(config, store, telegramApi) {
   const server = createServer({ headersTimeout: 5000, requestTimeout: 10000, maxHeaderSize: 12288 },
-    miniAppHandler(config, store));
+    miniAppHandler(config, store, telegramApi));
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(config.apiPort, "127.0.0.1", () => {

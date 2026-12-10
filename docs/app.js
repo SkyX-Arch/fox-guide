@@ -233,10 +233,22 @@ function showProfileIdentity(identity) {
   const initials = (displayName || username || "").match(/[\p{L}\p{N}]+/gu)?.slice(0, 2)
     .map(word => Array.from(word)[0].toLocaleUpperCase("ru")).join("");
   if (initials) main.querySelector("#profile-initials").textContent = initials;
+  const avatar = main.querySelector("#profile-avatar");
+  avatar.addEventListener("load", () => { avatar.hidden = false; }, { once: true });
+  const loadFromBot = async () => {
+    const blob = await bookmarkClient?.avatar();
+    if (!blob || !avatar.isConnected) return;
+    const url = URL.createObjectURL(blob);
+    const release = () => URL.revokeObjectURL(url);
+    avatar.addEventListener("load", release, { once: true });
+    avatar.addEventListener("error", release, { once: true });
+    avatar.src = url;
+  };
   if (avatarUrl) {
-    const avatar = main.querySelector("#profile-avatar");
-    avatar.addEventListener("load", () => { avatar.hidden = false; }, { once: true });
+    avatar.addEventListener("error", loadFromBot, { once: true });
     avatar.src = avatarUrl;
+  } else {
+    void loadFromBot();
   }
 }
 

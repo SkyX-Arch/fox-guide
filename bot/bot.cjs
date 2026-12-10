@@ -3,6 +3,7 @@
 const { setTimeout: sleep } = require("node:timers/promises");
 const { mkdirSync } = require("node:fs");
 const { dirname, join, resolve } = require("node:path");
+const { createServer } = require("node:net");
 const { openStore } = require("./store.cjs");
 const { botCommands, commandScreens, startScreens, consumeText, showPage } = require("./guide.cjs");
 const { startMiniAppApi } = require("./mini-app.cjs");
@@ -81,7 +82,7 @@ class ApiError extends Error {
 }
 
 function createApi(token, signal) {
-  return async (method, params = {}) => {
+  return async (method, params = {}, requestSignal = AbortSignal.timeout(40000)) => {
     let response;
     try {
       response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
@@ -89,7 +90,7 @@ function createApi(token, signal) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(params),
         redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(40000)])
+        signal: AbortSignal.any([signal, requestSignal])
       });
     } catch {
       throw new ApiError(503);
@@ -199,29 +200,64 @@ function httpsSetting(env, name) {
 
 async function main() {
   const config = readConfig(process.env);
-  mkdirSync(dirname(config.databasePath), { recursive: true, mode: 0o700 });
-  const store = openStore(config.databasePath);
   const stop = new AbortController();
   process.once("SIGINT", () => stop.abort());
   process.once("SIGTERM", () => stop.abort());
+  const api = createApi(config.token, stop.signal);
+  let instance;
+  let store;
   let server;
-  let stopProxy;
+  let proxy;
   try {
+    instance = await claimInstance(config.token);
+    if (stop.signal.aborted) return;
+    mkdirSync(dirname(config.databasePath), { recursive: true, mode: 0o700 });
+    store = openStore(config.databasePath);
     if (config.apiPort) {
-      server = await startMiniAppApi(config, store);
+      server = await startMiniAppApi(config, store, api);
       console.info(`API Mini App слушает http://127.0.0.1:${config.apiPort}.`);
-      if (config.publicProxy) stopProxy = startPublicProxy(config);
+      if (config.publicProxy && !stop.signal.aborted) {
+        proxy = startPublicProxy(config, () => stop.abort(new Error("HTTPS-прокси остановился. Проверь журнал Caddy и порт TCP 8443.")));
+      }
     }
-    await runBot(createApi(config.token, stop.signal), config, store, stop.signal);
+    await runBot(api, config, store, stop.signal);
+    if (stop.signal.reason instanceof Error && stop.signal.reason.name !== "AbortError") throw stop.signal.reason;
+  } catch (error) {
+    if (error.code === "FOX_ALREADY_RUNNING") {
+      console.info("Лис уже запущен. Продолжает работать текущий экземпляр.");
+      return;
+    }
+    if (error.code === "EADDRINUSE") {
+      throw new Error(`Локальный порт API ${config.apiPort} уже занят. Проверь службу на этом порту или укажи другой TELEGRAM_API_PORT.`);
+    }
+    throw error;
   } finally {
-    if (stopProxy) await stopProxy();
+    if (proxy) await proxy();
     if (server) {
       const closed = new Promise(resolve => server.close(resolve));
       server.closeAllConnections();
       await closed;
     }
-    store.close();
+    store?.close();
+    instance?.close();
   }
+}
+
+async function claimInstance(token) {
+  const botId = token.split(":", 1)[0];
+  const name = `fox-guide-${process.getuid?.() ?? "user"}-${botId}`;
+  // The OS releases these socket names when the owning process exits.
+  const path = { linux: `\0${name}`, win32: `\\\\.\\pipe\\${name}` }[process.platform];
+  if (!path) return undefined;
+  const server = createServer(socket => socket.destroy());
+  await new Promise((resolve, reject) => {
+    server.once("error", error => {
+      if (error.code === "EADDRINUSE") error.code = "FOX_ALREADY_RUNNING";
+      reject(error);
+    });
+    server.listen(path, resolve);
+  });
+  return server;
 }
 
 if (require.main === module) {

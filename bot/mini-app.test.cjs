@@ -34,11 +34,11 @@ function initData(id, authDate = Math.floor(Date.now() / 1000), account = {}) {
 
 function request(handler, method, url, headers) {
   const result = {};
-  handler({ method, url, headers }, {
+  const pending = handler({ method, url, headers }, {
     writeHead(code, headers) { Object.assign(result, { code, headers }); },
-    end(body) { result.body = body && JSON.parse(body); }
+    end(body) { result.body = Buffer.isBuffer(body) ? body : body && JSON.parse(body); }
   });
-  return result;
+  return pending?.then ? pending.then(() => result) : result;
 }
 
 test("профиль показывает только подтверждённое имя, ник и допустимую аватарку", t => {
@@ -58,6 +58,44 @@ test("профиль показывает только подтверждённ�
   }
   const forged = initData(11, undefined, { username: "alice_fox" }).replace("alice_fox", "other_fox");
   assert.equal(request(handler, "GET", "/api/v1/profile", { origin, authorization: `tma ${forged}` }).code, 401);
+});
+
+test("резервная загрузка фото отправляет JPEG только владельцу подтверждённой сессии", async t => {
+  const store = openStore(":memory:");
+  t.after(() => store.close());
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const signedConfig = { ...config, publicProxy: { ip: "192.0.2.1", launchKey: privateKey } };
+  const ticket = id => new URLSearchParams(new URL(launchUrl(signedConfig, id)).hash.slice(1)).get("foxEndpoint");
+  const api = t.mock.fn(async (method, params) => {
+    if (method === "getUserProfilePhotos") {
+      assert.equal(params.user_id, 11);
+      return { photos: [[{ file_id: "avatar", width: 160 }]] };
+    }
+    assert.deepEqual(params, { file_id: "avatar" });
+    return { file_path: "photos/file_1.jpg" };
+  });
+  const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const download = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://api.telegram.org/file/bot123:test/photos/file_1.jpg");
+    assert.equal(options.redirect, "error");
+    return new Response(bytes);
+  });
+  const handler = miniAppHandler(signedConfig, store, api);
+  const url = "/api/v1/profile/photo";
+  const headers = { origin, authorization: `tma ${initData(11)}` };
+  for (const proof of [undefined, ticket(22)]) {
+    assert.equal(request(handler, "GET", url, { ...headers, "x-fox-launch": proof }).code, 401);
+  }
+  assert.equal(api.mock.callCount(), 0);
+  const confirmed = { ...headers, "x-fox-launch": ticket(11) };
+  const response = await request(handler, "GET", url, confirmed);
+  assert.equal(response.code, 200);
+  assert.equal(response.headers["Content-Type"], "image/jpeg");
+  assert.equal(response.headers["Cache-Control"], "no-store");
+  assert.deepEqual(response.body, bytes);
+  api.mock.mockImplementation(async () => ({ photos: [] }));
+  assert.equal((await request(handler, "GET", url, confirmed)).code, 204);
+  assert.equal(download.mock.callCount(), 1);
 });
 
 test("Mini App и команда /saved используют общие закладки, изолированные по аккаунтам", async t => {

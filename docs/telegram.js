@@ -41,22 +41,32 @@ async function createBookmarkClient() {
     if (response.status === 401) throw new Error("Открой Лиса заново из чата Telegram.");
     if (response.status === 429) throw new Error("Слишком много запросов. Попробуй через минуту.");
     if (!response.ok) throw new Error("Закладки Telegram сейчас недоступны.");
-    return response.json();
+    return response;
   }
 
+  let photo;
   return {
     async bookmarks(method = "GET", id) {
       const path = `/api/v1/bookmarks${id ? `/${encodeURIComponent(id)}` : ""}`;
-      const result = await request(path, method);
+      const result = await (await request(path, method)).json();
       if (!Array.isArray(result?.saves)) throw new Error("Лис получил неожиданный ответ от API.");
       return result.saves;
     },
     async profile() {
-      const { profile, identity } = await request("/api/v1/profile");
+      const { profile, identity } = await (await request("/api/v1/profile")).json();
       if (!profile || !["steps", "polls", "meetings", "bookmarks"].every(key => Number.isSafeInteger(profile[key]) && profile[key] >= 0)) {
         throw new Error("Статистика профиля недоступна.");
       }
       return { ...profile, identity };
+    },
+    avatar() {
+      photo ??= request("/api/v1/profile/photo").then(response =>
+        response.headers.get("content-type") === "image/jpeg" ? response.blob() : null
+      ).catch(() => {
+        photo = undefined;
+        return null;
+      });
+      return photo;
     }
   };
 }
