@@ -93,6 +93,8 @@ test("голосование и статистика разделены по у�
   assert.match(bot.last().params.text, /уже есть голоса/);
   await bot.dm(11, "/profile");
   assert.match(bot.last().params.text, /Опросов пройдено: 1/);
+  assert.match(bot.last().params.text, /Уровень 1 · Новичок \(5 баллов\)/);
+  assert.match(bot.last().params.text, /Достижения: Первый голос/);
   assert.equal(bot.store.profile(99).polls, 0);
   assert.equal(bot.store.poll(11, second[0].callback_data.split(":")[1]).choice, 1);
   await bot.press(11, "privacy_delete");

@@ -1,6 +1,7 @@
 "use strict";
 
 const { sections, topics, materials, today } = require("../docs/content.js");
+const { communityProgress } = require("../docs/progression.js");
 const { pollPage } = require("./engagement.cjs");
 const { launchUrl } = require("./public-proxy.cjs");
 
@@ -204,12 +205,17 @@ function showPage(name, context) {
       return screen(`Твой Telegram ID: ${user}`);
     case "profile": {
       const profile = store.profile(user);
+      const progress = communityProgress(profile);
+      const achievements = progress.achievements.filter(item => item.earned).map(item => item.title);
       return screen([
         "Мой профиль", "",
+        `Уровень ${progress.level} · ${progress.title} (${progress.points} баллов)`,
+        ...(progress.next ? [`До следующего уровня: ${progress.next - progress.points} баллов.`] : []),
         `Первые шаги: ${profile.steps} из ${steps.length}`,
         `Опросов пройдено: ${profile.polls}`,
         `Ближайших встреч: ${profile.meetings}`,
-        `Закладок: ${profile.bookmarks}`
+        `Закладок: ${profile.bookmarks}`,
+        ...(achievements.length ? ["", `Достижения: ${achievements.join(", ")}.`] : [])
       ].join("\n"), [[button("Опрос дня", "poll")], back()]);
     }
     case "poll":
@@ -265,10 +271,14 @@ function showPage(name, context) {
         store.saveArticle(user, id, page === "save");
       }
       const saved = store.bookmarks(user).includes(id);
-      return screen([item.title, ...item.body, item.prompt].join("\n\n"), [
-        [saved ? button("✓ Убрать закладку", `unsave:${id}`) : button("Сохранить", `save:${id}`)],
-        back("saved", "← Мои закладки"), back("materials", "← Материалы")
-      ]);
+      const rows = [[saved ? button("✓ Убрать закладку", `unsave:${id}`) : button("Сохранить", `save:${id}`)]];
+      if (item.source && config.webAppUrl) {
+        const url = new URL(config.webAppUrl);
+        url.hash = `article/${item.id}`;
+        rows.push([link("Читать полную статью", url.href)]);
+      }
+      return screen([item.title, ...item.body, item.prompt].join("\n\n"),
+        [...rows, back("saved", "← Мои закладки"), back("materials", "← Материалы")]);
     }
     case "question": {
       const { question, label } = today();

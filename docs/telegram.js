@@ -52,11 +52,11 @@ async function createBookmarkClient() {
       return result.saves;
     },
     async profile() {
-      const { profile } = await request("/api/v1/profile");
+      const { profile, identity } = await request("/api/v1/profile");
       if (!profile || !["steps", "polls", "meetings", "bookmarks"].every(key => Number.isSafeInteger(profile[key]) && profile[key] >= 0)) {
         throw new Error("Статистика профиля недоступна.");
       }
-      return profile;
+      return { ...profile, identity };
     }
   };
 }

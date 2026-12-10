@@ -43,10 +43,23 @@ function miniAppUser(raw, secret, now = Math.floor(Date.now() / 1000)) {
   if (!timingSafeEqual(Buffer.from(hash, "hex"), calculated)) return undefined;
   try {
     const user = JSON.parse(fields.get("user"));
-    return Number.isSafeInteger(user?.id) && user.id > 0 && !user.is_bot ? user.id : undefined;
+    return Number.isSafeInteger(user?.id) && user.id > 0 && !user.is_bot ? user : undefined;
   } catch {
     return undefined;
   }
+}
+
+function profileIdentity(user) {
+  const displayName = [user.first_name, user.last_name]
+    .filter(value => typeof value === "string")
+    .map(value => value.trim()).filter(Boolean).join(" ").slice(0, 128);
+  const username = typeof user.username === "string" && /^[A-Za-z0-9_]{1,32}$/.test(user.username) ? user.username : "";
+  const photo = typeof user.photo_url === "string" && user.photo_url.length <= 2048 ? URL.parse(user.photo_url) : null;
+  const telegramPhoto = photo?.protocol === "https:" && !photo.username && !photo.password && !photo.port &&
+    ((photo.hostname === "t.me" && photo.pathname.startsWith("/i/userpic/")) ||
+      photo.hostname === "telegram.org" || photo.hostname.endsWith(".telegram.org") ||
+      photo.hostname.endsWith(".telegram-cdn.org"));
+  return { displayName, username, avatarUrl: telegramPhoto ? photo.href : "" };
 }
 
 function miniAppHandler(config, store) {
@@ -101,14 +114,15 @@ function miniAppHandler(config, store) {
       return send(400, { error: "unexpected_body" });
     }
     const authorization = request.headers.authorization;
-    const user = authorization?.startsWith("tma ") ? miniAppUser(authorization.slice(4), secret) : undefined;
-    if (!user) return send(401, { error: "telegram_session" });
+    const account = authorization?.startsWith("tma ") ? miniAppUser(authorization.slice(4), secret) : undefined;
+    if (!account) return send(401, { error: "telegram_session" });
+    const user = account.id;
     if (publicKey && !validLaunch(request.headers["x-fox-launch"], user, config.publicProxy.ip, publicKey)) {
       return send(401, { error: "telegram_session" });
     }
     if (publicKey && !allowUser(user)) return send(429, { error: "rate_limit" });
     try {
-      if (url === profilePath) return send(200, { profile: store.profile(user) });
+      if (url === profilePath) return send(200, { profile: store.profile(user), identity: profileIdentity(account) });
       if (add) store.join(user);
       if (add || remove) store.saveArticle(user, article, Boolean(add));
       return send(200, { saves: store.bookmarks(user).filter(id => articleIds.has(id)) });

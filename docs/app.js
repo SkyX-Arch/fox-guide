@@ -112,7 +112,7 @@ function materialCards(items) {
 }
 
 function library() {
-  return page("Материалы", "О том, как мы относимся к себе и друг к другу.", `
+  return page("Материалы", "Статьи о том, как мы относимся к себе и друг к другу.", `
     <div class="filters" role="group" aria-label="Тема материалов">
       ${["", ...topics].map(label => `<button class="chip" data-topic="${label}" aria-pressed="${topic === label}">${label || "Все темы"}</button>`).join("")}
     </div>
@@ -122,8 +122,11 @@ function library() {
 function article(item) {
   return page(item.title, item.summary, `
     <article class="panel reading">
-      ${item.body.map(text => `<p>${text}</p>`).join("")}
-      <p class="prompt">${item.prompt}</p>
+      <div class="article-text" ${item.source ? 'aria-busy="true"' : ""}>
+        ${item.source ? '<p class="article-status" data-article-status role="status">Загружаем статью…</p>' : ""}
+        ${item.body.map(text => `<p>${text}</p>`).join("")}
+        <p class="prompt">${item.prompt}</p>
+      </div>
       <div class="article-actions"><a class="text-link" href="#materials"><span aria-hidden="true">←</span> К материалам</a>${savedButton(item.id)}</div>
     </article>`, item.topic);
 }
@@ -164,23 +167,77 @@ function events() {
 }
 
 function profile() {
-  const actions = `<div class="link-actions">
-    ${telegramButton("Опрос дня в Telegram", "poll")}
-    ${telegramButton("Профиль в Telegram", "profile", "secondary")}
-  </div>`;
   if (connectionState !== "online" || !remoteProfile) {
     return page("Мой профиль", connectionState === "connecting"
       ? "Подключаем статистику."
-      : "Прогресс, ответы и записи на встречи доступны в твоём профиле в Telegram.", actions);
+      : "Прогресс, ответы и записи на встречи доступны в твоём профиле в Telegram.",
+    telegramButton("Профиль в Telegram", "profile"));
   }
   const { steps, polls, meetings, bookmarks } = remoteProfile;
-  return page("Мой профиль", "", `
-    <dl class="profile-stats">
-      <div><dt>Первые шаги</dt><dd>${steps}</dd></div>
-      <div><dt>Опросы</dt><dd>${polls}</dd></div>
-      <div><dt>Ближайшие встречи</dt><dd>${meetings}</dd></div>
-      <div><dt>Закладки</dt><dd>${bookmarks}</dd></div>
-    </dl>${actions}`);
+  const progress = communityProgress(remoteProfile);
+  return `<section class="subpage profile-page">
+    <a class="back text-link" href="#home"><span aria-hidden="true">←</span> На главную</a>
+    <header class="profile-hero">
+      <div class="profile-avatar" aria-hidden="true">
+        <span id="profile-initials">Л</span>
+        <img id="profile-avatar" alt="" width="96" height="96" referrerpolicy="no-referrer" hidden>
+      </div>
+      <div class="profile-heading">
+        <p class="eyebrow">Мой профиль</p>
+        <h1 id="profile-name">Мой профиль</h1>
+        <p id="profile-username" hidden></p>
+      </div>
+    </header>
+    <section class="profile-activity" aria-labelledby="profile-activity-title">
+      <h2 id="profile-activity-title">Твоя активность</h2>
+      <dl class="profile-stats">
+        <div><dt>Первые шаги</dt><dd>${steps}</dd></div>
+        <div><dt>Опросы</dt><dd>${polls}</dd></div>
+        <div><dt>Ближайшие встречи</dt><dd>${meetings}</dd></div>
+        <div><dt>Закладки</dt><dd>${bookmarks}</dd></div>
+      </dl>
+      <div class="profile-level">
+        <div class="profile-level-heading">
+          <strong>Уровень ${progress.level} · ${progress.title}</strong>
+          <span>${progress.points} баллов</span>
+        </div>
+        ${progress.next ? `<progress value="${progress.points - progress.minimum}" max="${progress.next - progress.minimum}" aria-label="Прогресс до следующего уровня"></progress>
+          <p>До следующего уровня осталось ${progress.next - progress.points} баллов.</p>` : ""}
+        <p>10 баллов за каждый первый шаг и 5 баллов за каждый день с ответом на опрос.</p>
+      </div>
+      <h2>Достижения</h2>
+      <ul class="profile-achievements">
+        ${progress.achievements.map(item => `<li class="${item.earned ? "earned" : ""}">
+          <span aria-hidden="true">${item.earned ? "✦" : "◇"}</span>
+          <div><strong>${item.title}</strong><p>${item.earned ? "Получено" : item.detail}</p></div>
+        </li>`).join("")}
+      </ul>
+      <div class="link-actions">
+        ${telegramButton("Опрос дня", "poll")}
+        <a class="button secondary" href="#saved">Мои закладки ${arrow}</a>
+      </div>
+    </section>
+  </section>`;
+}
+
+function showProfileIdentity(identity) {
+  const heading = main.querySelector("#profile-name");
+  if (!heading || !identity) return;
+  const { displayName, username, avatarUrl } = identity;
+  heading.textContent = displayName || username || heading.textContent;
+  if (username) {
+    const handle = main.querySelector("#profile-username");
+    handle.textContent = `@${username}`;
+    handle.hidden = false;
+  }
+  const initials = (displayName || username || "").match(/[\p{L}\p{N}]+/gu)?.slice(0, 2)
+    .map(word => Array.from(word)[0].toLocaleUpperCase("ru")).join("");
+  if (initials) main.querySelector("#profile-initials").textContent = initials;
+  if (avatarUrl) {
+    const avatar = main.querySelector("#profile-avatar");
+    avatar.addEventListener("load", () => { avatar.hidden = false; }, { once: true });
+    avatar.src = avatarUrl;
+  }
 }
 
 function contact() {
@@ -206,13 +263,16 @@ function render(focus = false) {
   };
   const current = Object.hasOwn(screens, view) ? view : "home";
   main.innerHTML = screens[current]();
+  if (current === "profile") showProfileIdentity(remoteProfile?.identity);
+  if (current === "article" && item?.source) void showArticleText(item, main.querySelector(".article-text"));
   const active = ({ route: "sections", article: "materials" })[current] ?? current;
   for (const link of document.querySelectorAll("[data-nav]")) {
     if (link.dataset.nav === active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   updateStorageStatus();
-  document.title = `${main.querySelector("h1").textContent.replace(/\s+/g, " ").trim()} · Лис-проводник`;
+  const title = current === "profile" ? "Мой профиль" : main.querySelector("h1").textContent.replace(/\s+/g, " ").trim();
+  document.title = `${title} · Лис-проводник`;
   if (focus) {
     main.focus({ preventScroll: true });
     window.scrollTo(0, 0);

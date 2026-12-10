@@ -20,10 +20,10 @@ const origin = "https://example.github.io";
 const route = "/api/v1/bookmarks";
 const article = "a-pause";
 
-function initData(id, authDate = Math.floor(Date.now() / 1000)) {
+function initData(id, authDate = Math.floor(Date.now() / 1000), account = {}) {
   const data = new URLSearchParams({
     auth_date: String(authDate), query_id: "test",
-    user: JSON.stringify({ id, first_name: "Тест" }), signature: "example-signature"
+    user: JSON.stringify({ id, first_name: "Тест", ...account }), signature: "example-signature"
   });
   data.sort();
   const check = [...data].map(entry => entry.join("=")).join("\n");
@@ -40,6 +40,25 @@ function request(handler, method, url, headers) {
   });
   return result;
 }
+
+test("профиль показывает только подтверждённое имя, ник и допустимую аватарку", t => {
+  const store = openStore(":memory:");
+  t.after(() => store.close());
+  const handler = miniAppHandler(config, store);
+  const getProfile = account => request(handler, "GET", "/api/v1/profile", {
+    origin, authorization: `tma ${initData(11, undefined, account)}`
+  });
+  const avatarUrl = "https://t.me/i/userpic/320/sample.jpg";
+  assert.deepEqual(getProfile({
+    first_name: "  Алиса  ", last_name: "Лесная", username: "alice_fox", photo_url: avatarUrl, language_code: "ru"
+  }).body.identity, { displayName: "Алиса Лесная", username: "alice_fox", avatarUrl });
+  assert.deepEqual(getProfile({}).body.identity, { displayName: "Тест", username: "", avatarUrl: "" });
+  for (const avatar of ["https://t.me.fake.test/i/userpic/320/sample.jpg", "https://t.me/joinchat/test", "http://t.me/i/userpic/320/sample.jpg"]) {
+    assert.equal(getProfile({ photo_url: avatar }).body.identity.avatarUrl, "");
+  }
+  const forged = initData(11, undefined, { username: "alice_fox" }).replace("alice_fox", "other_fox");
+  assert.equal(request(handler, "GET", "/api/v1/profile", { origin, authorization: `tma ${forged}` }).code, 401);
+});
 
 test("Mini App и команда /saved используют общие закладки, изолированные по аккаунтам", async t => {
   const store = openStore(":memory:");
