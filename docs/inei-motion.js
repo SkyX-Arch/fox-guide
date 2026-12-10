@@ -41,13 +41,9 @@ function ineiEase(value) {
   return x * x * (3 - 2 * x);
 }
 
-function ineiBlink(elapsed, hold) {
-  return ineiEase(elapsed / 68) * ineiEase((212 + hold - elapsed) / 123);
-}
-
-function ineiEyeFrame(closure) {
-  if (closure >= .79) return 2;
-  return closure >= .28 ? 1 : 0;
+function ineiBlink(elapsed, hold, closing = 78, opening = 132) {
+  return ineiEase(elapsed / closing) *
+    ineiEase((closing + 18 + hold + opening - elapsed) / opening);
 }
 
 // The pivots below use the original illustration's normalized coordinates.
@@ -84,14 +80,22 @@ const ineiFragment = `
     return texture2D(source, p) * inside;
   }
 
-  vec4 drawLid(vec4 base, vec2 p, vec2 center, vec2 radius, float frame) {
-    if (frame == 0.0) return base;
-    // Both paintings use the same crop. The feather is out in the surrounding fur.
-    float feather = 1.0 - smoothstep(.79, 1.0, length((p - center) / radius));
+  vec4 drawLid(vec4 base, vec2 p, vec2 center, vec2 radius, float slant, float closure) {
+    if (closure == 0.0) return base;
+    vec2 eye = (p - center) / radius;
+    float feather = 1.0 - smoothstep(.79, 1.0, length(eye));
     if (feather == 0.0) return base;
+    // Sweep the painted eyelid across a stationary iris, blending only along the moving edge.
     vec2 texel = (p * 1254.0 - vec2(552.0, 202.0)) / vec2(352.0, 208.0);
-    vec2 sampleAt = vec2((texel.x + frame - 1.0) * .5, texel.y);
-    return mix(base, sprite(lids, sampleAt), feather);
+    vec2 atlas = vec2(texel.x * .5, texel.y);
+    vec4 halfShut = sprite(lids, atlas);
+    float curvedY = eye.y - slant * eye.x - .13 * eye.x * eye.x;
+    float progress = closure < .5 ? closure * 2.0 : (closure - .5) * 2.0;
+    float sweep = mix(-.75, .84, progress) + .85 * (pow(progress, 7.0) - pow(1.0 - progress, 7.0));
+    float cover = 1.0 - smoothstep(sweep - .08, sweep + .08, curvedY);
+    vec4 lid = closure < .5 ? mix(base, halfShut, cover) :
+      mix(halfShut, sprite(lids, atlas + vec2(.5, .0)), cover);
+    return mix(base, lid, feather);
   }
 
   vec4 raisedPaw(vec2 p) {
@@ -130,6 +134,17 @@ const ineiFragment = `
     return raisedPaw(turn(p, vec2(.771, .407), wave.y, forearm));
   }
 
+  float forelegBottom(float x) {
+    float outward = smoothstep(.670, .779, x);
+    if (wave.x == 1.0) {
+      return mix(.749, .764, smoothstep(.666, .707, x)) - .027 * smoothstep(.745, .775, x);
+    }
+    if (wave.x == 2.0) return mix(.689, .663, outward);
+    if (wave.x == 3.0) return mix(.652, .618, outward);
+    if (wave.x == 4.0) return mix(.622, .529, outward);
+    return mix(.589, .446, outward);
+  }
+
   void main() {
     vec2 body = (uv - .5) * 1.075 + .5;
     vec2 p = bend(body, vec2(.59, .54), vec2(.205, .181), vec2(posture.y * .34, -posture.y));
@@ -149,13 +164,16 @@ const ineiFragment = `
 
     if (wave.x > .0) {
       float seam = mix(.735, .631, smoothstep(.443, .710, body.y));
-      float hindFoot = smoothstep(.727, .769, body.x) * smoothstep(.738, .776, body.y);
+      float plantedToes = smoothstep(.737, .747, body.x) * smoothstep(.742, .759, body.y);
       float foreleg = smoothstep(seam - .009, seam + .016, body.x) *
-        smoothstep(.258, .296, body.y) * (1.0 - smoothstep(.812, .847, body.y)) * (1.0 - hindFoot);
+        smoothstep(.258, .296, body.y) * (1.0 - smoothstep(.812, .847, body.y)) * (1.0 - plantedToes);
       if (foreleg > .0) {
         float pawHeight;
         vec4 paw = wavingPaw(body, pawHeight);
         float reach = smoothstep(min(.585, pawHeight - .074), min(.610, pawHeight - .054), body.y);
+        // Reveal the same underlying hind leg in every raised pose.
+        float bottom = forelegBottom(body.x);
+        paw = mix(sprite(raised, body), paw, 1.0 - smoothstep(bottom - .008, bottom + .006, body.y));
         // The paw is a foreground layer near the muzzle, not a cutout in the face.
         vec4 overMuzzle = paw + color * (1.0 - paw.a);
         color = mix(color, mix(overMuzzle, paw, smoothstep(.375, .455, body.y)), foreleg * reach);
@@ -171,8 +189,8 @@ const ineiFragment = `
       color = mix(color, sprite(mouths, smile), detail.x * mouth);
       color = mix(color, sprite(mouths, surprised), posture.z * mouth);
     }
-    color = drawLid(color, p, vec2(.527, .274), vec2(.078, .052), motion.w);
-    color = drawLid(color, p, vec2(.662, .231), vec2(.051, .060), detail.y);
+    color = drawLid(color, p, vec2(.527, .274), vec2(.078, .052), -.04, motion.w);
+    color = drawLid(color, p, vec2(.662, .231), vec2(.051, .060), -.39, detail.y);
     gl_FragColor = color;
   }
 `;
@@ -308,13 +326,13 @@ function createIneiMotion(scene, welcome) {
     const naturalBlink = Math.max(ineiBlink(cycle - 2600, slowBlink),
       ineiBlink(cycle - 6810, slowBlink), ineiBlink(cycle - 11900, slowBlink),
       ineiBlink(cycle - 7110, 0) * ineiEase((liveliness - .60) / .30));
-    const welcomeWink = ineiBlink(waving - 920, 88) * ineiEase((grin - .85) / .15);
+    const welcomeWink = ineiBlink(waving - 920, 68, 129, 178) * ineiEase((grin - .85) / .15);
     const warmth = activeWave && moving ? ineiEase(waving / 190) * ineiEase((ineiWaveDuration - waving) / 310) : 0;
     const acting = pulse * (1 - warmth);
     const glance = idleGlance * (1 - acting) + (reaction?.gaze ?? 0) * acting;
     const smile = grin + ((reaction?.smile ?? grin) - grin) * acting;
     const restingClosure = Math.max(restingLids, (reaction?.lids ?? 0) * acting);
-    const reactionWink = reaction?.wink ? ineiBlink(reactionAge - reaction.wink, 105) * (1 - warmth) : 0;
+    const reactionWink = reaction?.wink ? ineiBlink(reactionAge - reaction.wink, 68, 129, 178) * (1 - warmth) : 0;
     const cue = activeWave && ineiWaveCues.findLast(({ pose, lift, lower }) =>
       wavePoses.has(pose) && (!moving || (waving >= lift && waving < lower)));
     const paw = cue ? cue.pose : 0;
@@ -337,8 +355,8 @@ function createIneiMotion(scene, welcome) {
       attention: .33 * Math.abs(glance) + .27 * warmth + (reaction?.brow ?? 0) * acting,
       smiling: mouthsReady ? Math.max(smile, .74 * warmth) : 0,
       wonder: mouthsReady ? (reaction?.wonder ?? 0) * acting : 0,
-      nearLid: blinkReady ? ineiEyeFrame(Math.max(restingClosure, moving ? Math.max(naturalBlink, welcomeWink, reactionWink) : 0)) : 0,
-      farLid: blinkReady ? ineiEyeFrame(Math.max(restingClosure, moving ? naturalBlink : 0)) : 0,
+      nearLid: blinkReady ? Math.max(restingClosure, moving ? Math.max(naturalBlink, welcomeWink, reactionWink) : 0) : 0,
+      farLid: blinkReady ? Math.max(restingClosure, moving ? naturalBlink : 0) : 0,
       paw,
       wrist
     });
