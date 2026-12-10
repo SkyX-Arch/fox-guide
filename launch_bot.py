@@ -170,26 +170,77 @@ def save_settings(root, node, values):
     return {**os.environ, **values}
 
 
-def restart_active_service(root):
-    systemctl = shutil.which("systemctl")
-    if systemctl is None:
-        return False
-    service = [systemctl, "--user"]
-    unit = "fox-guide.service"
-    result = subprocess.run(
-        [*service, "show", unit, "-p", "ActiveState", "-p", "WorkingDirectory"],
-        capture_output=True, encoding="utf-8", timeout=3,
-    )
-    properties = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-    if (result.returncode or properties.get("ActiveState") not in {"active", "activating"}
-            or properties.get("WorkingDirectory") != str(root)):
-        return False
-    result = subprocess.run(
-        [*service, "--no-block", "restart", unit], capture_output=True, encoding="utf-8", timeout=3,
-    )
-    if result.returncode:
-        raise ValueError(result.stderr.strip() or "Не удалось перезапустить службу Лиса.")
-    return True
+class UserService:
+    def __init__(self, root, unit="fox-guide.service"):
+        self.root = root
+        self.unit = unit
+        self.systemctl = shutil.which("systemctl")
+        self.systemd_run = shutil.which("systemd-run")
+        self.journalctl = shutil.which("journalctl")
+
+    @staticmethod
+    def run(args, timeout=4):
+        return subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
+
+    def inspect(self):
+        if not self.systemctl:
+            return None
+        result = self.run([self.systemctl, "--user", "show", self.unit,
+                           "-p", "LoadState,WorkingDirectory,ExecStart,ActiveState,SubState,InvocationID,Result"])
+        state = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        if not state.get("LoadState"):
+            return None
+        return state
+
+    def owns(self, state):
+        return bool(state and state.get("WorkingDirectory") == str(self.root) and
+                    re.search(r"(?:[\s/])bot/bot\.cjs(?:\s|;|$)", state.get("ExecStart", "")))
+
+    def journal(self, state, include_ready=False):
+        invocation = (state or {}).get("InvocationID", "")
+        if not self.journalctl or not self.owns(state) or not re.fullmatch(r"[a-f0-9]{32}", invocation):
+            return []
+        command = [self.journalctl, "--user", "-u", self.unit, f"_SYSTEMD_INVOCATION_ID={invocation}",
+                   "--output=json", "--no-pager"]
+        entries = self.journal_entries(self.run([*command, "-n", "50"]).stdout)
+        if include_ready and not any(READY.match(line) for _, line in entries):
+            entries = self.journal_entries(self.run([*command, "--grep=^Лис запущен\\.", "-n", "1"]).stdout) + entries
+        return entries
+
+    @staticmethod
+    def journal_entries(output):
+        entries = []
+        for line in output.splitlines():
+            entry = json.loads(line)
+            if isinstance(entry.get("MESSAGE"), str):
+                entries.append((entry["__CURSOR"], entry["MESSAGE"]))
+        return entries
+
+    def change(self, action, node):
+        state = self.inspect()
+        if state is None:
+            return False
+        if state["LoadState"] == "not-found":
+            if action == "stop":
+                return True
+            if not self.systemd_run:
+                return False
+            command = [self.systemd_run, "--user", f"--unit={self.unit}", "--description=Fox Guide Telegram bot and HTTPS API",
+                       f"--property=WorkingDirectory={self.root}", "--property=Restart=on-failure",
+                       "--property=RestartSec=8s", "--property=TimeoutStopSec=12s",
+                       node, "--env-file=.env", "bot/bot.cjs"]
+        elif self.owns(state):
+            if action == "start" and state.get("ActiveState") in {"active", "activating"}:
+                action = "restart"
+            command = [self.systemctl, "--user", action, self.unit]
+        elif action == "start":
+            return False
+        else:
+            raise ValueError(f"Служба {self.unit} принадлежит другому запуску. Проверьте её настройки.")
+        result = self.run(command, timeout=35)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or "systemd не выполнил команду.")
+        return True
 
 
 class Launcher:
@@ -197,6 +248,14 @@ class Launcher:
         self.window = window
         self.root = root
         self.node = shutil.which("node")
+        self.service = UserService(root)
+        self.service_job = None
+        self.service_checking = False
+        self.service_revision = 0
+        self.service_state = None
+        self.service_log = set()
+        self.service_invocation = ""
+        self.service_next_check = 0
         self.process = None
         self.messages = SimpleQueue()
         self.stop_at = None
@@ -283,6 +342,7 @@ class Launcher:
         self.load_settings()
         if self.values[TOKEN_KEY].get():
             self.refresh_chats(silent=True)
+        self.check_service()
         window.after(100, self.poll)
 
     def build_admins(self, panel, row):
@@ -354,6 +414,10 @@ class Launcher:
                 self.values[name].set(value)
 
     def append_log(self, text):
+        for key in (TOKEN_KEY, "TELEGRAM_PUBLIC_API_IP"):
+            field = self.values.get(key)
+            if field and field.get().strip():
+                text = text.replace(field.get().strip(), "[скрыто]")
         self.log.configure(state="normal")
         self.log.insert("end", text.rstrip() + "\n")
         if int(self.log.index("end-1c").split(".")[0]) > 500:
@@ -425,7 +489,7 @@ class Launcher:
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             messagebox.showerror("Настройки не сохранены", str(error), parent=self.window)
             return None
-        self.append_log("Настройки сохранены. Работающий бот применит их при перезапуске.")
+        self.append_log("Настройки сохранены в .env.")
         return environment
 
     def preview_admins(self):
@@ -462,17 +526,16 @@ class Launcher:
             self.messages.put(("admins", [("", str(error), "")]))
 
     def start(self, environment=None):
-        if self.process is not None:
+        if self.process is not None or self.service_job:
             return
         if environment is None:
             environment = self.save()
         if environment is None:
             return
+        self.change_service("start", environment)
+
+    def start_process(self, environment):
         try:
-            if restart_active_service(self.root):
-                self.status.set("Запрошен перезапуск службы Лиса")
-                self.append_log("Лис уже работает через systemd. Служба применит сохранённые настройки при перезапуске.")
-                return
             self.process = subprocess.Popen(
                 [self.node, "--env-file=.env", "bot/bot.cjs"],
                 cwd=self.root, env=environment, stdin=subprocess.DEVNULL,
@@ -494,6 +557,110 @@ class Launcher:
         self.append_log("Запускаю бота…")
         Thread(target=self.read_output, args=(self.process, environment[TOKEN_KEY]), daemon=True).start()
 
+    def check_service(self):
+        if not self.service.systemctl or self.service_checking or self.service_job or self.process is not None:
+            return
+        self.service_checking = True
+        self.service_next_check = monotonic() + 2
+        Thread(target=self.read_service, args=(self.service_revision,), daemon=True).start()
+
+    def service_snapshot(self):
+        try:
+            state = self.service.inspect()
+        except (OSError, subprocess.SubprocessError):
+            return None, []
+        try:
+            include_ready = not self.username or (state or {}).get("InvocationID") != self.service_invocation
+            return state, self.service.journal(state, include_ready=include_ready)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            return state, []
+
+    def read_service(self, revision):
+        self.messages.put(("service-state", (revision, *self.service_snapshot())))
+
+    def change_service(self, action, environment=None):
+        if self.service_job:
+            return
+        if not self.service.systemctl and action == "start":
+            self.start_process(environment)
+            return
+        self.service_revision += 1
+        self.service_job = action
+        self.status.set({"start": "Запускается…", "restart": "Перезапускается…", "stop": "Останавливается…"}[action])
+        self.service_buttons(False, False, False)
+        Thread(target=self.run_service_change, args=(action, environment), daemon=True).start()
+
+    def run_service_change(self, action, environment):
+        handled, error = False, None
+        try:
+            handled = self.service.change(action, self.node)
+        except (OSError, ValueError, subprocess.SubprocessError) as failure:
+            error = str(failure)
+        self.messages.put(("service-result", (action, environment, handled, error, *self.service_snapshot())))
+
+    def service_buttons(self, start, stop, restart, telegram=False):
+        for button, enabled in ((self.start_button, start), (self.stop_button, stop), (self.restart_button, restart),
+                                (self.telegram_button, telegram)):
+            button.configure(state="normal" if enabled else "disabled")
+
+    def display_service(self, state, entries):
+        self.service_state = state
+        if not self.service.owns(state):
+            if self.service_invocation:
+                self.status.set("Остановлен")
+            self.service_invocation = ""
+            self.service_log.clear()
+            self.username = None
+            self.service_buttons(True, False, False)
+            return
+        invocation = state.get("InvocationID", "")
+        if invocation != self.service_invocation:
+            self.service_invocation = invocation
+            self.service_log.clear()
+            self.username = None
+        for cursor, line in entries:
+            if cursor not in self.service_log:
+                self.append_log(line)
+                ready = READY.match(line)
+                if ready:
+                    self.username = ready[1]
+        if entries:
+            self.service_log = {cursor for cursor, _ in entries}
+        active = state.get("ActiveState")
+        if active == "active":
+            self.status.set(f"Запущен через systemd · @{self.username}" if self.username else "Служба запущена · ждём Telegram")
+            self.service_buttons(False, True, True, bool(self.username))
+        elif active == "activating":
+            retrying = state.get("SubState") == "auto-restart"
+            if retrying:
+                self.status.set(f"Служба повторяет запуск · {state.get('Result', 'ошибка')}")
+            else:
+                self.status.set("Служба запускается…")
+            self.service_buttons(False, True, retrying)
+        elif active == "deactivating":
+            self.status.set("Служба останавливается…")
+            self.service_buttons(False, False, False)
+        else:
+            self.status.set(f"Ошибка службы · {state.get('Result', 'неизвестно')}" if active == "failed" else "Остановлен")
+            self.service_buttons(True, False, active == "failed")
+
+    def service_result(self, action, environment, handled, error, state, entries):
+        self.service_job = None
+        if not handled and not error and action in {"start", "restart"}:
+            self.start_process(environment)
+            return
+        self.display_service(state, entries)
+        if error or not handled:
+            self.append_log(f"Ошибка управления службой. {error or 'systemd недоступен.'}")
+            if not self.service.owns(state):
+                self.status.set("Ошибка управления службой")
+        elif action == "stop" and (not state or state.get("ActiveState") in {"inactive", "failed"}):
+            self.status.set("Остановлен")
+            self.append_log("Бот и его HTTPS-прокси остановлены.")
+        elif action != "stop" and not self.service.owns(state):
+            self.status.set("Служба завершилась при запуске")
+            self.append_log("Служба завершилась до готовности. Проверьте её журнал или уже запущенный экземпляр.")
+
     def read_output(self, process, token):
         with process.stdout as output:
             for line in output:
@@ -508,6 +675,18 @@ class Launcher:
                 break
             if isinstance(message, tuple):
                 kind, rows = message
+                if kind == "service-state":
+                    self.service_checking = False
+                    revision, state, entries = rows
+                    if revision == self.service_revision and not self.service_job and self.process is None:
+                        self.display_service(state, entries)
+                    continue
+                if kind == "service-result":
+                    if self.closing:
+                        self.window.destroy()
+                        return
+                    self.service_result(*rows)
+                    continue
                 if kind in {"chats", "chat_error"}:
                     self.chat_refresh.configure(state="normal")
                     if kind == "chats":
@@ -545,6 +724,8 @@ class Launcher:
                         self.process.kill()
                 except ProcessLookupError:
                     pass
+        if monotonic() >= self.service_next_check:
+            self.check_service()
         self.window.after(100, self.poll)
 
     def process_ended(self, code):
@@ -568,12 +749,23 @@ class Launcher:
             self.start(environment)
 
     def restart(self):
-        self.restart_environment = self.save()
-        if self.restart_environment is not None:
+        if self.service_job or self.stopping:
+            return
+        environment = self.save()
+        if environment is None:
+            return
+        if self.process is None:
+            self.change_service("restart", environment)
+        else:
+            self.restart_environment = environment
             self.stop()
 
     def stop(self):
-        if self.process is None or self.stopping:
+        if self.service_job or self.stopping:
+            return
+        if self.process is None:
+            if self.service.owns(self.service_state):
+                self.change_service("stop")
             return
         self.stopping = True
         self.status.set("Останавливается…")
@@ -584,7 +776,9 @@ class Launcher:
         self.process.terminate()
 
     def close(self):
-        if self.process is None:
+        if self.service_job:
+            self.closing = True
+        elif self.process is None:
             self.window.destroy()
         else:
             self.closing = True
