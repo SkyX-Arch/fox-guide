@@ -8,7 +8,7 @@ function openStore(filename) {
   try {
     db.exec("PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const { user_version: version } = db.prepare("PRAGMA user_version").get();
-    if (version > 3) throw new Error("База создана более новой версией Лиса.");
+    if (version > 4) throw new Error("База создана более новой версией Лиса.");
     if (!version) db.exec(`
       BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS users (
@@ -138,6 +138,37 @@ function openStore(filename) {
       PRAGMA user_version = 3;
       COMMIT;
     `);
+    if (version < 4) db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE IF NOT EXISTS managed_chats (
+        bot_id INTEGER NOT NULL,
+        chat_id INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        username TEXT NOT NULL,
+        PRIMARY KEY (bot_id, chat_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS article_drafts (
+        bot_id INTEGER NOT NULL,
+        author_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        slug TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        markdown TEXT NOT NULL,
+        topic INTEGER,
+        previewed_topic INTEGER,
+        PRIMARY KEY (bot_id, author_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS published_articles (
+        bot_id INTEGER NOT NULL,
+        slug TEXT NOT NULL,
+        metadata TEXT NOT NULL,
+        PRIMARY KEY (bot_id, slug)
+      ) STRICT;
+      PRAGMA user_version = 4;
+      COMMIT;
+    `);
   } catch (error) {
     db.close();
     throw error;
@@ -180,7 +211,56 @@ function openStore(filename) {
     close: () => db.close(),
     join,
     deleteUser(user) {
-      run("DELETE FROM users WHERE id = ?", user);
+      transaction(() => {
+        run("DELETE FROM users WHERE id = ?", user);
+        run("DELETE FROM article_drafts WHERE author_id = ?", user);
+      });
+    },
+    rememberChat(bot, chat, enabled) {
+      if (!enabled) return run("DELETE FROM managed_chats WHERE bot_id = ? AND chat_id = ?", bot, chat.id);
+      run(`INSERT INTO managed_chats VALUES (?, ?, ?, ?, ?) ON CONFLICT(bot_id, chat_id) DO UPDATE SET
+        type = excluded.type, title = excluded.title, username = excluded.username`,
+        bot, chat.id, chat.type, chat.title ?? String(chat.id), chat.username ?? "");
+    },
+    managedChats(bot) {
+      return all("SELECT chat_id, type, title, username FROM managed_chats WHERE bot_id = ? ORDER BY title, chat_id", bot);
+    },
+    isManagedChat(bot, chat) {
+      return Boolean(get("SELECT 1 FROM managed_chats WHERE bot_id = ? AND chat_id = ?", bot, chat));
+    },
+    articleDraft(bot, author) {
+      return get("SELECT * FROM article_drafts WHERE bot_id = ? AND author_id = ?", bot, author);
+    },
+    saveArticleDraft(bot, author, message, draft) {
+      run(`INSERT INTO article_drafts VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+        ON CONFLICT(bot_id, author_id) DO UPDATE SET message_id = excluded.message_id, slug = excluded.slug,
+          title = excluded.title, summary = excluded.summary, markdown = excluded.markdown, topic = NULL, previewed_topic = NULL
+        WHERE excluded.message_id > article_drafts.message_id`,
+        bot, author, message, draft.slug, draft.title, draft.summary, draft.markdown);
+    },
+    setArticleTopic(bot, author, slug, topic) {
+      run("UPDATE article_drafts SET topic = ?, previewed_topic = NULL WHERE bot_id = ? AND author_id = ? AND slug = ? AND topic IS NOT ?",
+        topic, bot, author, slug, topic);
+    },
+    markArticlePreviewed(bot, author, slug, topic) {
+      run("UPDATE article_drafts SET previewed_topic = ? WHERE bot_id = ? AND author_id = ? AND slug = ? AND topic = ?",
+        topic, bot, author, slug, topic);
+    },
+    discardArticleDraft(bot, author, slug) {
+      run("DELETE FROM article_drafts WHERE bot_id = ? AND author_id = ? AND slug = ?", bot, author, slug);
+    },
+    publishArticle(bot, author, metadata) {
+      transaction(() => {
+        run("INSERT OR IGNORE INTO published_articles VALUES (?, ?, ?)", bot, metadata.id, JSON.stringify(metadata));
+        run("DELETE FROM article_drafts WHERE bot_id = ? AND author_id = ? AND slug = ?", bot, author, metadata.id);
+      });
+    },
+    publishedArticles(bot) {
+      return all("SELECT metadata FROM published_articles WHERE bot_id = ? ORDER BY rowid DESC", bot)
+        .map(row => JSON.parse(row.metadata));
+    },
+    isPublishedArticle(bot, slug) {
+      return Boolean(get("SELECT 1 FROM published_articles WHERE bot_id = ? AND slug = ?", bot, slug));
     },
     completed(user) {
       return all("SELECT step FROM onboarding WHERE user_id = ?", user).map(row => row.step);

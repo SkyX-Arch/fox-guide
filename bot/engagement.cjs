@@ -1,6 +1,7 @@
 "use strict";
 
 const { createHmac } = require("node:crypto");
+const { communityDay } = require("../docs/content.js");
 
 const polls = [
   ["Какой формат встречи тебе сейчас ближе?", "Тематическое обсуждение", "Вечер знакомств", "Игровая встреча"],
@@ -13,11 +14,7 @@ const polls = [
 ];
 
 function pollDay(config, now = new Date()) {
-  const format = new Intl.DateTimeFormat("en", {
-    timeZone: config.timeZone, year: "numeric", month: "2-digit", day: "2-digit"
-  });
-  const parts = Object.fromEntries(format.formatToParts(now).map(({ type, value }) => [type, value]));
-  return `${parts.year}-${parts.month}-${parts.day}`;
+  return communityDay(now, config.timeZone);
 }
 
 function pollPage(context, vote) {

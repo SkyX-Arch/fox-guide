@@ -19,6 +19,7 @@ function notify(message) {
 
 const arrow = '<span class="arrow" aria-hidden="true">→</span>';
 const bookmark = '<span class="bookmark" aria-hidden="true"></span>';
+const escapeText = articleMarkdown.utils.escapeHtml;
 
 function routeCards() {
   return sections.map(section => `
@@ -31,7 +32,7 @@ function routeCards() {
 }
 
 function home() {
-  const { question, label } = today();
+  const { question, label } = today(new Date(), foxConfig.timeZone);
   return `
     <div class="hero-grid">
       <section class="hero">
@@ -105,9 +106,9 @@ function telegramButton(label, action = "", style = "primary") {
 function materialCards(items) {
   return `<div class="material-grid">${items.map(item => `<article class="material-card">
       <div class="material-top"><span class="tag ${item.tone}">${item.topic}</span>${savedButton(item.id)}</div>
-      <h2><a href="#article/${item.id}">${item.title}</a></h2>
-      <p>${item.summary}</p>
-      <a class="text-link" href="#article/${item.id}" aria-label="Читать «${item.title}»">Читать ${arrow}</a>
+      <h2><a href="#article/${item.id}">${escapeText(item.title)}</a></h2>
+      <p>${escapeText(item.summary)}</p>
+      <a class="text-link" href="#article/${item.id}" aria-label="Читать «${escapeText(item.title)}»">Читать ${arrow}</a>
     </article>`).join("")}</div>`;
 }
 
@@ -120,12 +121,12 @@ function library() {
 }
 
 function article(item) {
-  return page(item.title, item.summary, `
+  return page(escapeText(item.title), escapeText(item.summary), `
     <article class="panel reading">
       <div class="article-text" ${item.source ? 'aria-busy="true"' : ""}>
         ${item.source ? '<p class="article-status" data-article-status role="status">Загружаем статью…</p>' : ""}
         ${item.body.map(text => `<p>${text}</p>`).join("")}
-        <p class="prompt">${item.prompt}</p>
+        ${item.prompt ? `<p class="prompt">${item.prompt}</p>` : `<p>${escapeText(item.summary)}</p>`}
       </div>
       <div class="article-actions"><a class="text-link" href="#materials"><span aria-hidden="true">←</span> К материалам</a>${savedButton(item.id)}</div>
     </article>`, item.topic);
@@ -146,7 +147,7 @@ function saved() {
 }
 
 function questionPage() {
-  const { question, label } = today();
+  const { question, label } = today(new Date(), foxConfig.timeZone);
   return page("Вопрос дня", "", `
     <div class="panel question-detail"><span class="tile-icon white" aria-hidden="true">✳</span>
       <p class="eyebrow">${label}</p><h2>${question}</h2>

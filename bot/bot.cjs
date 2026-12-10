@@ -12,8 +12,11 @@ const { groupCommand, handleJoin, handleConsent } = require("./moderation.cjs");
 const { setPoll, scoreMessage } = require("./engagement.cjs");
 const { communitySettings } = require("./settings.cjs");
 const { teamDirectory } = require("./team.cjs");
+const { acceptSharedChat, botId, chooseChat, observeManagedChats, rememberMembership } = require("./discovery.cjs");
+const { handleEditorial } = require("./editorial.cjs");
 
 async function handleUpdate(update, api, config, store, username, team) {
+  if (update.my_chat_member) return rememberMembership(update.my_chat_member, config, store);
   if (update.chat_join_request) return handleJoin(update.chat_join_request, api, config, store);
   const callback = update.callback_query;
   if (callback?.data?.startsWith("gate:")) return handleConsent(callback, api, config, store);
@@ -26,6 +29,13 @@ async function handleUpdate(update, api, config, store, username, team) {
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user) || user !== message.chat.id) return;
 
   const context = { user, store, config, admin: config.adminIds.has(user) || Boolean(team?.has(user)) };
+  if (message.chat_shared) {
+    if (context.admin) return acceptSharedChat(api, user, message.chat_shared, config, store);
+    return;
+  }
+  if (!callback && /\.md$/i.test(message.document?.file_name ?? "")) {
+    return handleEditorial(api, context, "upload", message);
+  }
   let result;
   if (callback) {
     try {
@@ -34,6 +44,9 @@ async function handleUpdate(update, api, config, store, username, team) {
       if (error.code !== 400) throw error;
     }
     if (!message.date || typeof callback.data !== "string") return;
+    if (callback.data.startsWith("ed:")) {
+      return handleEditorial(api, context, callback.data === "ed:open" ? "open" : "callback", callback.data.slice(3));
+    }
     result = navigate(callback.data, context);
   } else {
     const text = message.text?.trim();
@@ -41,7 +54,13 @@ async function handleUpdate(update, api, config, store, username, team) {
       const [address, payload] = text.slice(1).split(/\s+/, 2);
       const [command, recipient] = address.toLowerCase().split("@");
       if (recipient && recipient !== username.toLowerCase()) return;
-      const page = (command === "start" ? startScreens.get(payload) : undefined) ?? commandScreens.get(command);
+      if (command === "connect" || (command === "start" && payload === "connect")) {
+        return context.admin ? chooseChat(api, user) : api("sendMessage", { chat_id: user, text: "Эта функция доступна команде." });
+      }
+      if (command === "article") return handleEditorial(api, context, "open");
+      const articleId = command === "start" && payload?.startsWith("material_") ? payload.slice(9) : undefined;
+      const published = articleId && store.isPublishedArticle(botId(config), articleId) ? `article:${articleId}` : undefined;
+      const page = (command === "start" ? startScreens.get(payload) ?? published : undefined) ?? commandScreens.get(command);
       if (command === "poll_set") result = setPoll(text.slice(address.length + 1).trim(), context);
       else result = page ? navigate(page, context) : showPage("help", context);
     } else {
@@ -89,11 +108,12 @@ class ApiError extends Error {
 function createApi(token, signal) {
   return async (method, params = {}, requestSignal = AbortSignal.timeout(40000)) => {
     let response;
+    const form = params instanceof FormData;
     try {
       response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(params),
+        headers: form ? undefined : { "Content-Type": "application/json" },
+        body: form ? params : JSON.stringify(params),
         redirect: "error",
         signal: AbortSignal.any([signal, requestSignal])
       });
@@ -111,8 +131,9 @@ async function runBot(api, config, store, signal, log = console) {
   let username;
   let registered = false;
   let delay = 1000;
-  const allowedUpdates = ["message", "callback_query"];
+  const allowedUpdates = ["message", "callback_query", "my_chat_member", "channel_post"];
   const team = teamDirectory(api, config, log);
+  const observeChat = observeManagedChats(api, config, store);
   if (config.modChatId) allowedUpdates.push("chat_join_request");
   while (!signal.aborted) {
     try {
@@ -132,6 +153,7 @@ async function runBot(api, config, store, signal, log = console) {
       for (const update of updates) {
         if (signal.aborted) break;
         try {
+          await observeChat(update.message?.chat ?? update.channel_post?.chat);
           await handleUpdate(update, api, config, store, username, team);
         } catch (error) {
           if (![400, 403].includes(error.code)) throw error;
@@ -187,12 +209,16 @@ function readConfig(env) {
   }
   const modChatId = modChat ? Number(modChat) : undefined;
   const rulesUrl = httpsSetting(env, "TELEGRAM_RULES_URL");
+  const articleRemote = env.TELEGRAM_ARTICLE_GIT_REMOTE?.trim();
+  if (articleRemote && !/^git@github\.com:[a-z\d][a-z\d-]*\/[a-z\d_.-]+\.git$/i.test(articleRemote)) {
+    throw new Error("TELEGRAM_ARTICLE_GIT_REMOTE: укажи SSH-адрес репозитория GitHub в формате git@github.com:владелец/репозиторий.git.");
+  }
   return {
     token, contact, adminIds, timeZone, modChatId,
     databasePath: env.TELEGRAM_DB_PATH?.trim() ? resolve(env.TELEGRAM_DB_PATH.trim()) : join(__dirname, "..", "data", "fox.sqlite"),
     webAppUrl, apiPort: port ? Number(port) : undefined,
     publicProxy: publicProxyConfig(env.TELEGRAM_PUBLIC_API_IP?.trim(), Number(port)),
-    rulesUrl, chatUrl: httpsSetting(env, "TELEGRAM_CHAT_URL"),
+    rulesUrl, articleRemote, chatUrl: httpsSetting(env, "TELEGRAM_CHAT_URL"),
     ...communitySettings(env, botCommands, modChatId, rulesUrl)
   };
 }

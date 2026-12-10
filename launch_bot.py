@@ -25,6 +25,7 @@ PAGES = {
         "TELEGRAM_WEB_APP_URL": ("Адрес Mini App", ""),
         "TELEGRAM_API_PORT": ("Локальный порт API", ""),
         "TELEGRAM_PUBLIC_API_IP": ("Публичный IPv4 API", ""),
+        "TELEGRAM_ARTICLE_GIT_REMOTE": ("GitHub SSH · публикация статей", ""),
     },
     "Сообщество": {
         "TELEGRAM_MOD_CHAT_ID": ("ID группы · команда /chatid", ""),
@@ -56,6 +57,7 @@ OPTIONS = {
 MENU_KEY = "TELEGRAM_COMMAND_MENU"
 DISABLED_KEY = "TELEGRAM_DISABLED_MOD_COMMANDS"
 TOKEN_KEY = "TELEGRAM_BOT_TOKEN"
+CHAT_FIELDS = {"TELEGRAM_MOD_CHAT_ID": False, "TELEGRAM_ADMIN_CHANNEL": True}
 PARSE_ENV = """const { readFileSync } = require("node:fs");
 const { parseEnv } = require("node:util");
 process.stdout.write(JSON.stringify(parseEnv(readFileSync(0, "utf8"))));"""
@@ -80,6 +82,26 @@ async function preview() {
   console.log(JSON.stringify({ results, permanent: [...config.adminIds] }));
 }
 preview().catch(error => { console.error(error.message); process.exitCode = 1; });"""
+READ_MANAGED_CHATS = """const { existsSync } = require("node:fs");
+const { DatabaseSync } = require("node:sqlite");
+const { readConfig } = require("./bot/bot.cjs");
+const { botId } = require("./bot/discovery.cjs");
+try {
+  const config = readConfig(process.env);
+  let chats = [];
+  if (existsSync(config.databasePath)) {
+    const db = new DatabaseSync(config.databasePath, { readOnly: true });
+    try {
+      if (db.prepare("SELECT name FROM sqlite_schema WHERE name = 'managed_chats'").get()) {
+        chats = db.prepare("SELECT chat_id, title, type, username FROM managed_chats WHERE bot_id = ? ORDER BY title, chat_id").all(botId(config));
+      }
+    } finally { db.close(); }
+  }
+  console.log(JSON.stringify(chats));
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}"""
 READY = re.compile(r"^Лис запущен\. Открой @([A-Za-z0-9_]+) в Telegram")
 ALREADY_RUNNING = "Лис уже запущен."
 
@@ -183,6 +205,8 @@ class Launcher:
         self.values = {}
         self.menu = {}
         self.group_menu = {}
+        self.chat_boxes = {}
+        self.chat_choices = {name: {} for name in CHAT_FIELDS}
         self.catalogue_loaded = False
 
         self.window.title("Лис-проводник")
@@ -210,7 +234,9 @@ class Launcher:
             for row, (name, (label, _)) in enumerate(fields.items()):
                 ttk.Label(panel, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=4)
                 value = self.values[name] = tk.StringVar()
-                if name in OPTIONS:
+                if name in CHAT_FIELDS:
+                    field = self.chat_boxes[name] = ttk.Combobox(panel, textvariable=value)
+                elif name in OPTIONS:
                     field = ttk.Combobox(panel, textvariable=value, values=list(OPTIONS[name]), state="readonly")
                 else:
                     field = ttk.Entry(panel, textvariable=value, show="•" if name == TOKEN_KEY else "")
@@ -252,19 +278,27 @@ class Launcher:
 
         window.protocol("WM_DELETE_WINDOW", self.close)
         self.load_settings()
+        if self.values[TOKEN_KEY].get():
+            self.refresh_chats(silent=True)
         window.after(100, self.poll)
 
     def build_admins(self, panel, row):
-        self.admin_button = ttk.Button(panel, text="Проверить список администраторов", command=self.preview_admins)
-        self.admin_button.grid(row=row, columnspan=2, sticky="w", pady=6)
+        actions = ttk.Frame(panel)
+        actions.grid(row=row, columnspan=2, sticky="w", pady=6)
+        self.chat_refresh = ttk.Button(actions, text="Обновить список чатов", command=self.refresh_chats)
+        self.chat_refresh.pack(side="left", padx=(0, 8))
+        self.admin_button = ttk.Button(actions, text="Проверить администраторов", command=self.preview_admins)
+        self.admin_button.pack(side="left")
+        self.chat_hint = tk.StringVar(value="Уже добавленные сообщества можно найти через /connect в чате с Лисом.")
+        ttk.Label(panel, textvariable=self.chat_hint, wraplength=680).grid(row=row + 1, columnspan=2, sticky="w", pady=(0, 6))
         self.admin_list = ttk.Treeview(panel, columns=("source", "name", "id"), show="headings", height=5)
         for key, title, width in [("source", "Источник", 115), ("name", "Участник", 360), ("id", "Telegram ID", 140)]:
             self.admin_list.heading(key, text=title)
             self.admin_list.column(key, width=width, stretch=key == "name")
-        self.admin_list.grid(row=row + 1, column=0, columnspan=2, sticky="nsew")
-        panel.rowconfigure(row + 1, weight=1)
+        self.admin_list.grid(row=row + 2, column=0, columnspan=2, sticky="nsew")
+        panel.rowconfigure(row + 2, weight=1)
         scroll = ttk.Scrollbar(panel, orient="vertical", command=self.admin_list.yview)
-        scroll.grid(row=row + 1, column=2, sticky="ns")
+        scroll.grid(row=row + 2, column=2, sticky="ns")
         self.admin_list.configure(yscrollcommand=scroll.set)
 
     def build_commands(self, catalogue, settings):
@@ -326,12 +360,56 @@ class Launcher:
 
     def settings_values(self):
         values = {name: OPTIONS.get(name, {}).get(field.get(), field.get().strip()) for name, field in self.values.items()}
+        for name, choices in self.chat_choices.items():
+            values[name] = choices.get(values[name], values[name])
         if self.catalogue_loaded:
             commands = [{"command": name, "description": title.get().strip()} for name, (visible, title) in self.menu.items()
                         if visible.get()]
             values[MENU_KEY] = json.dumps(commands, ensure_ascii=False).replace("'", r"\u0027").replace("`", r"\u0060")
             values[DISABLED_KEY] = ",".join(name for name, enabled in self.group_menu.items() if not enabled.get())
         return values
+
+    def refresh_chats(self, silent=False):
+        if not self.node or not self.values[TOKEN_KEY].get().strip():
+            if not silent:
+                self.chat_hint.set("Сначала укажите токен бота на вкладке «Подключение».")
+            return
+        self.chat_refresh.configure(state="disabled")
+        Thread(target=self.fetch_chats, args=(self.settings_values(),), daemon=True).start()
+
+    def fetch_chats(self, values):
+        try:
+            path = self.root / ".env"
+            saved = parse_env(self.node, path.read_text(encoding="utf-8")) if path.exists() else {}
+            environment = {**saved, **os.environ, **values}
+            result = subprocess.run(
+                [self.node, "-e", READ_MANAGED_CHATS], cwd=self.root, env=environment,
+                capture_output=True, encoding="utf-8", timeout=5,
+            )
+            if result.returncode:
+                raise ValueError(result.stderr.strip() or "Не удалось прочитать список чатов.")
+            self.messages.put(("chats", json.loads(result.stdout)))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.messages.put(("chat_error", str(error)))
+
+    def show_chats(self, chats):
+        current = self.settings_values()
+        for name, channel in CHAT_FIELDS.items():
+            matching = [chat for chat in chats if (chat["type"] == "channel") == channel]
+            labels = [chat["title"] + (" · @" + chat["username"] if chat["username"] else "") for chat in matching]
+            counts = {label: labels.count(label) for label in set(labels)}
+            choices = {
+                (label if counts[label] == 1 else f'{label} · {chat["chat_id"]}'): str(chat["chat_id"])
+                for label, chat in zip(labels, matching)
+            }
+            self.chat_choices[name] = choices
+            self.chat_boxes[name].configure(values=list(choices))
+            label = next((title for title, chat_id in choices.items() if chat_id == current[name]), current[name])
+            self.values[name].set(label)
+        self.chat_hint.set(
+            "Выберите сообщество из списка. Если его нет, отправьте Лису /connect и обновите список."
+            if chats else "Лис пока не видел эти сообщества. Отправьте ему /connect и обновите список."
+        )
 
     def save(self):
         try:
@@ -426,7 +504,14 @@ class Launcher:
             except Empty:
                 break
             if isinstance(message, tuple):
-                _, rows = message
+                kind, rows = message
+                if kind in {"chats", "chat_error"}:
+                    self.chat_refresh.configure(state="normal")
+                    if kind == "chats":
+                        self.show_chats(rows)
+                    else:
+                        self.chat_hint.set(rows)
+                    continue
                 self.admin_list.delete(*self.admin_list.get_children())
                 for row in rows:
                     self.admin_list.insert("", "end", values=row)

@@ -62,10 +62,11 @@ const materials = [
       "«Дай мне немного подумать». «Я посмотрю, смогу ли, и отвечу вечером». «Мне нужно свериться со своими планами»."
     ],
     prompt: "Какая из этих фраз звучит так, как ты сам мог бы сказать?"
-  }
+  },
+  ...(typeof module !== "undefined" && module.exports ? require("./editorial.js") : editorialMaterials)
 ];
 
-const questions = [
+const originalQuestions = [
   "Какая мелочь сделала твой день чуть теплее?",
   "Где тебе проще всего почувствовать себя собой?",
   "Какой маленькой радостью тебе хочется поделиться?",
@@ -75,14 +76,48 @@ const questions = [
   "Как выглядит вечер, который ты точно назвал бы своим?"
 ];
 
-function today(date = new Date()) {
-  const day = Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
+const questions = [
+  "Как ты понимаешь, что сегодня пора дать себе отдохнуть?",
+  "Какая песня лучше всего подходит к твоему сегодняшнему настроению?",
+  "Что ты недавно сделал впервые?",
+  "Какой добрый совет ты бы дал себе на прошлой неделе?",
+  "Какую границу тебе стало легче обозначать со временем?",
+  "Какое обычное дело приносит тебе неожиданно много удовольствия?",
+  "Как ты любишь проводить вечер, когда нет никаких планов?",
+  "К какому месту тебе хочется возвращаться и почему?",
+  "Чему ты научился у друга или знакомого?",
+  "Какой запах напоминает тебе о хорошем моменте?",
+  "О какой теме можно говорить с тобой часами?",
+  "Что помогло тебе почувствовать себя увереннее на этой неделе?",
+  "Какой небольшой жест заботы ты особенно ценишь?",
+  "С какого вопроса тебе проще всего начать знакомство?",
+  "Что можно сделать за десять минут, чтобы день стал приятнее?",
+  "Какое решение оказалось проще, чем ты ожидал?",
+  "Что ты любишь перечитывать или пересматривать?",
+  "Как выглядит твой идеальный свободный час?",
+  "Какой привычкой из детства ты пользуешься до сих пор?",
+  "Что ты хотел бы попробовать вместе с кем-нибудь?",
+  "Как ты обычно отмечаешь маленькие победы?",
+  ...originalQuestions
+];
+
+function communityDay(date, timeZone = "Asia/Yekaterinburg") {
+  const formatter = new Intl.DateTimeFormat("en", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+  const { year, month, day } = Object.fromEntries(formatter.formatToParts(date).map(({ type, value }) => [type, value]));
+  return `${year}-${month}-${day}`;
+}
+
+function today(date = new Date(), timeZone = "Asia/Yekaterinburg") {
+  const day = Date.parse(communityDay(date, timeZone));
+  const expandedSince = Date.UTC(2026, 11, 11);
+  const pool = day < expandedSince ? originalQuestions : questions;
+  const index = Math.floor((day - (day < expandedSince ? 0 : expandedSince)) / 86400000);
   return {
-    question: questions[((day % questions.length) + questions.length) % questions.length],
-    label: new Intl.DateTimeFormat("ru", { day: "numeric", month: "long" }).format(date)
+    question: pool[((index % pool.length) + pool.length) % pool.length],
+    label: new Intl.DateTimeFormat("ru", { timeZone, day: "numeric", month: "long" }).format(date)
   };
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { sections, topics, materials, today };
+  module.exports = { sections, topics, materials, communityDay, today };
 }

@@ -4,6 +4,7 @@ const { sections, topics, materials, today } = require("../docs/content.js");
 const { communityProgress } = require("../docs/progression.js");
 const { pollPage } = require("./engagement.cjs");
 const { launchUrl } = require("./public-proxy.cjs");
+const { availableArticles } = require("./editorial.cjs");
 
 const menu = [
   ["start", "Главное меню", "home"],
@@ -162,8 +163,9 @@ function suggestionCard(item, admin) {
   return screen(`Предложение #${item.id} · ${status}\n\n${item.body}`, rows);
 }
 
-function articleList(items, origin, text) {
-  return screen(text, [...items.map(item => [button(item.title, `article:${item.id}`)]), back(origin, origin === "home" ? "← Главное меню" : "← Материалы")]);
+function articleList(items, route, offset, text) {
+  return screen(text, [...paginate(items.slice(offset, offset + PAGE_SIZE + 1), route, offset,
+    item => button(item.title, `article:${item.id}`)), back("materials", "← Материалы")]);
 }
 
 function onboarding(store, user) {
@@ -175,7 +177,7 @@ function onboarding(store, user) {
 
 function showPage(name, context) {
   const { user, store, config, admin } = context;
-  const [page, id] = name.split(":");
+  const [page, id, position] = name.split(":");
   const number = Number(id);
   const validId = Number.isSafeInteger(number) && number > 0;
   const offset = validId && number % PAGE_SIZE === 0 ? number : 0;
@@ -259,17 +261,19 @@ function showPage(name, context) {
       return screen("Материалы\n\nВыбери близкую тему.", [...topics.map((topic, index) => [button(topic, `topic:${index}`)]), back()]);
     case "topic": {
       const topic = topics[number];
-      return topic ? articleList(materials.filter(item => item.topic === topic), "materials", topic) : showPage("materials", context);
+      const start = /^\d+$/.test(position) && Number.isSafeInteger(Number(position)) ? Number(position) : 0;
+      return topic ? articleList(availableArticles(store, config).filter(item => item.topic === topic),
+        `topic:${number}`, start, topic) : showPage("materials", context);
     }
     case "saved": {
       const saved = store.bookmarks(user);
-      const items = materials.filter(item => saved.includes(item.id));
-      return articleList(items, "materials", items.length ? "Твои закладки" : "Пока нет закладок. Сохрани карточку прямо из подборки.");
+      const items = availableArticles(store, config).filter(item => saved.includes(item.id));
+      return articleList(items, "saved", offset, items.length ? "Твои закладки" : "Пока нет закладок. Сохрани карточку прямо из подборки.");
     }
     case "article":
     case "save":
     case "unsave": {
-      const item = materials.find(material => material.id === id);
+      const item = availableArticles(store, config).find(material => material.id === id);
       if (!item) return showPage("materials", context);
       if (page !== "article") {
         store.join(user);
@@ -282,11 +286,11 @@ function showPage(name, context) {
         url.hash = `article/${item.id}`;
         rows.push([link("Читать полную статью", url.href)]);
       }
-      return screen([item.title, ...item.body, item.prompt].join("\n\n"),
+      return screen([item.title, ...(item.body.length ? item.body : [item.summary]), item.prompt].filter(Boolean).join("\n\n"),
         [...rows, back("saved", "← Мои закладки"), back("materials", "← Материалы")]);
     }
     case "question": {
-      const { question, label } = today();
+      const { question, label } = today(new Date(), config.timeZone);
       const rows = [[{ text: "Скопировать вопрос", copy_text: { text: question } }]];
       if (config.chatUrl) rows.push([link("Открыть чат сообщества", config.chatUrl)]);
       return screen(`✳ Вопрос дня · ${label}\n\n${question}`, [...rows, back()]);
@@ -337,7 +341,7 @@ function showPage(name, context) {
     case "admin":
       return screen("Панель команды", [
         [button("Создать встречу", "event_begin"), button("Управление встречами", "admin_events")],
-        [button("Предложения", "inbox"), button("Итоги теста", "stats")], back()
+        [button("Статьи", "ed:open"), button("Предложения", "inbox")], [button("Итоги теста", "stats")], back()
       ]);
     case "stats": {
       const result = store.stats(steps.length);

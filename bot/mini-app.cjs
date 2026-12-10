@@ -6,6 +6,7 @@ const { isIP } = require("node:net");
 const { materials } = require("../docs/content.js");
 const { validLaunch } = require("./public-proxy.cjs");
 const { telegramProfilePhoto } = require("./profile-photo.cjs");
+const { botId } = require("./discovery.cjs");
 
 const articleIds = new Set(materials.map(item => item.id));
 const path = "/api/v1/bookmarks";
@@ -67,6 +68,8 @@ function profileIdentity(user) {
 function miniAppHandler(config, store, telegramApi) {
   const origin = new URL(config.webAppUrl).origin;
   const secret = createHmac("sha256", "WebAppData").update(config.token).digest();
+  const knownArticle = id => typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,47}$/.test(id) &&
+    (articleIds.has(id) || store.isPublishedArticle(botId(config), id));
   const publicKey = config.publicProxy && createPublicKey(config.publicProxy.launchKey);
   const allowClient = requestLimit(120, 4096);
   const allowUser = requestLimit(60, 4096);
@@ -102,7 +105,7 @@ function miniAppHandler(config, store, telegramApi) {
     const url = request.url;
     const article = url.startsWith(`${path}/`) ? url.slice(path.length + 1) : undefined;
     const list = url === path || url === profilePath || url === photoPath;
-    if (!list && !articleIds.has(article)) return send(404, { error: "not_found" });
+    if (!list && !knownArticle(article)) return send(404, { error: "not_found" });
     const clientIp = request.headers["x-fox-client-ip"];
     if (publicKey && !allowClient(typeof clientIp === "string" && isIP(clientIp) ? clientIp : request.socket?.remoteAddress)) {
       return send(429, { error: "rate_limit" });
@@ -135,7 +138,7 @@ function miniAppHandler(config, store, telegramApi) {
       if (url === profilePath) return send(200, { profile: store.profile(user), identity: profileIdentity(account) });
       if (add) store.join(user);
       if (add || remove) store.saveArticle(user, article, Boolean(add));
-      return send(200, { saves: store.bookmarks(user).filter(id => articleIds.has(id)) });
+      return send(200, { saves: store.bookmarks(user).filter(knownArticle) });
     } catch {
       return send(500, { error: "storage" });
     }
