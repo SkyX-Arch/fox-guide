@@ -56,7 +56,6 @@ function home() {
         <h2>${question}</h2>
         <div class="link-actions">
           <a class="button secondary" href="#question">Открыть вопрос ${arrow}</a>
-          ${telegramButton("Опрос дня", "poll", "secondary")}
         </div>
       </aside>
     </div>
@@ -216,7 +215,7 @@ function profile() {
         </li>`).join("")}
       </ul>
       <div class="link-actions">
-        ${telegramButton("Опрос дня", "poll")}
+        ${telegramButton("Опросы", "poll")}
         <a class="button secondary" href="#saved">Мои закладки ${arrow}</a>
       </div>
     </section>

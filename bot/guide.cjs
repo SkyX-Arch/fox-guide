@@ -2,7 +2,7 @@
 
 const { sections, topics, materials, today } = require("../docs/content.js");
 const { communityProgress } = require("../docs/progression.js");
-const { pollPage } = require("./engagement.cjs");
+const { editPoll, managePoll, pollPage, setPoll } = require("./engagement.cjs");
 const { launchUrl } = require("./public-proxy.cjs");
 const { availableArticles } = require("./editorial.cjs");
 
@@ -13,7 +13,7 @@ const menu = [
   ["materials", "Подборка материалов", "materials"],
   ["saved", "Мои закладки", "saved"],
   ["question", "Вопрос дня", "question"],
-  ["poll", "Проголосовать в опросе дня", "poll"],
+  ["poll", "Опросы сообщества", "poll"],
   ["profile", "Мой профиль и статистика", "profile"],
   ["events", "Ближайшие встречи", "events"],
   ["my_events", "Мои записи на встречи", "my_events"],
@@ -23,7 +23,7 @@ const menu = [
   ["help", "Что умеет Лис", "help"]
 ];
 
-const commandScreens = new Map([...menu.map(([name, , page]) => [name, page]), ["admin", "admin"], ["id", "id"], ["cancel", "draft_cancel"]]);
+const commandScreens = new Map([...menu.map(([name, , page]) => [name, page]), ["admin", "admin"], ["id", "id"], ["cancel", "draft_cancel"], ["poll_admin", "poll_admin"]]);
 const botCommands = menu.map(([command, description]) => ({ command, description }));
 
 const startScreens = new Map([
@@ -192,7 +192,7 @@ function showPage(name, context) {
       store.join(user);
       const rows = [
         [button("Первые шаги", "onboarding"), button("Вопрос дня", "question")],
-        [button("Опрос дня", "poll"), button("Мой профиль", "profile")],
+        [button("Опросы", "poll"), button("Мой профиль", "profile")],
         [button("Материалы", "materials"), button("Мои закладки", "saved")],
         [button("Встречи", "events"), button("Мои записи", "my_events")],
         [button("Разделы", "sections"), button("Предложение команде", "suggestions")]
@@ -223,12 +223,24 @@ function showPage(name, context) {
         ...(achievements.length ? ["", `Достижения: ${achievements.join(", ")}.`] : []),
         ...(profile.recentGrants.length ? ["", "Последние начисления от команды",
           ...profile.recentGrants.map(({ points, reason }) => `+${points} · ${reason}`)] : [])
-      ].join("\n"), [[button("Опрос дня", "poll")], back()]);
+      ].join("\n"), [[button("Опросы", "poll")], back()]);
     }
     case "poll":
-      return pollPage(context);
+      return pollPage(context, id === undefined ? undefined : validId ? number : 0);
     case "vote":
-      return pollPage(context, name.split(":").slice(1));
+      return validId && /^[0-5]$/.test(position)
+        ? pollPage(context, number, Number(position))
+        : pollPage(context, undefined, undefined, "Голосование по этой кнопке завершилось.\n\n");
+    case "poll_admin":
+      return managePoll(context);
+    case "poll_edit":
+      return editPoll(context);
+    case "poll_open":
+      return managePoll(context, "open", validId ? number : undefined);
+    case "poll_confirm_close":
+      return managePoll(context, "confirm_close", validId ? number : undefined);
+    case "poll_close":
+      return managePoll(context, "close", validId ? number : undefined);
     case "onboarding":
       return onboarding(store, user);
     case "step":
@@ -341,7 +353,8 @@ function showPage(name, context) {
     case "admin":
       return screen("Панель команды", [
         [button("Создать встречу", "event_begin"), button("Управление встречами", "admin_events")],
-        [button("Статьи", "ed:open"), button("Предложения", "inbox")], [button("Итоги теста", "stats")], back()
+        [button("Статьи", "ed:open"), button("Предложения", "inbox")],
+        [button("Управление опросами", "poll_admin"), button("Итоги теста", "stats")], back()
       ]);
     case "stats": {
       const result = store.stats(steps.length);
@@ -385,6 +398,7 @@ function consumeText(message, updateId, context) {
   if (duplicateEvent) return showPage(`admin_event:${duplicateEvent.id}`, context);
 
   const draft = store.draft(user);
+  if (draft === "poll" && admin) return setPoll(text, message.message_id, context);
   if (draft === "suggestion") {
     if (text.length > 1000) return screen("Предложение слишком длинное. Сократи его до 1000 символов или отправь /cancel.", [back("draft_cancel", "Отмена")]);
     const id = store.createSuggestion(user, message.message_id, text);

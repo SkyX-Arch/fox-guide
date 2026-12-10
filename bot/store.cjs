@@ -8,7 +8,7 @@ function openStore(filename) {
   try {
     db.exec("PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     const { user_version: version } = db.prepare("PRAGMA user_version").get();
-    if (version > 4) throw new Error("База создана более новой версией Лиса.");
+    if (version > 5) throw new Error("База создана более новой версией Лиса.");
     if (!version) db.exec(`
       BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS users (
@@ -169,6 +169,39 @@ function openStore(filename) {
       PRAGMA user_version = 4;
       COMMIT;
     `);
+    if (version < 5) db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE drafts_v5 (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('suggestion', 'event', 'poll'))
+      ) STRICT;
+      INSERT INTO drafts_v5 SELECT user_id, kind FROM drafts;
+      DROP TABLE drafts;
+      ALTER TABLE drafts_v5 RENAME TO drafts;
+      CREATE TABLE IF NOT EXISTS community_polls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        creator_id INTEGER NOT NULL,
+        source_message INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        choices TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('draft', 'active', 'closed', 'discarded')),
+        opened_at INTEGER,
+        closed_at INTEGER,
+        UNIQUE (creator_id, source_message)
+      ) STRICT;
+      CREATE UNIQUE INDEX IF NOT EXISTS one_active_poll ON community_polls(state) WHERE state = 'active';
+      CREATE UNIQUE INDEX IF NOT EXISTS one_draft_per_editor ON community_polls(creator_id) WHERE state = 'draft';
+      CREATE INDEX IF NOT EXISTS recent_closed_polls ON community_polls(closed_at DESC) WHERE state = 'closed';
+      CREATE TABLE IF NOT EXISTS community_poll_votes (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        poll_id INTEGER NOT NULL REFERENCES community_polls(id),
+        choice INTEGER NOT NULL CHECK (choice BETWEEN 0 AND 5),
+        PRIMARY KEY (user_id, poll_id)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS community_poll_results ON community_poll_votes(poll_id, choice);
+      PRAGMA user_version = 5;
+      COMMIT;
+    `);
   } catch (error) {
     db.close();
     throw error;
@@ -214,6 +247,7 @@ function openStore(filename) {
       transaction(() => {
         run("DELETE FROM users WHERE id = ?", user);
         run("DELETE FROM article_drafts WHERE author_id = ?", user);
+        run("DELETE FROM community_polls WHERE creator_id = ? AND state IN ('draft', 'discarded')", user);
       });
     },
     rememberChat(bot, chat, enabled) {
@@ -344,29 +378,56 @@ function openStore(filename) {
       const now = Date.now();
       run("UPDATE events SET cancelled_at = ? WHERE id = ? AND cancelled_at IS NULL AND starts_at > ?", now, id, now);
     },
-    dailyPoll(day) {
-      return get("SELECT revision, title, choices FROM daily_polls WHERE day = ?", day);
+    currentPoll() {
+      return get("SELECT id, title, choices, state FROM community_polls WHERE state = 'active'");
     },
-    setDailyPoll(day, title, choices) {
-      const result = run(`INSERT INTO daily_polls
-        SELECT ?, 1, ?, ? WHERE NOT EXISTS (SELECT 1 FROM poll_votes WHERE day = ?)
-        ON CONFLICT(day) DO UPDATE SET revision = revision + 1, title = excluded.title, choices = excluded.choices`,
-        day, title, JSON.stringify(choices), day);
-      return result.changes > 0;
+    latestClosedPoll() {
+      return get("SELECT id, title FROM community_polls WHERE state = 'closed' ORDER BY closed_at DESC, id DESC LIMIT 1");
     },
-    vote(user, day, choice) {
-      run(`INSERT INTO poll_votes VALUES (?, ?, ?) ON CONFLICT(user_id, day) DO UPDATE SET choice = excluded.choice`, user, day, choice);
+    publishedPoll(id) {
+      return get("SELECT id, title, choices, state FROM community_polls WHERE id = ? AND state IN ('active', 'closed')", id);
     },
-    poll(user, day) {
+    pollDraft(user) {
+      return get("SELECT id, title, choices FROM community_polls WHERE creator_id = ? AND state = 'draft'", user);
+    },
+    savePollDraft(user, source, title, choices) {
+      return completeDraft(user, () => {
+        if (get("SELECT 1 FROM community_polls WHERE creator_id = ? AND source_message = ?", user, source)) return;
+        run("UPDATE community_polls SET state = 'discarded' WHERE creator_id = ? AND state = 'draft'", user);
+        run(`INSERT INTO community_polls (creator_id, source_message, title, choices, state) VALUES (?, ?, ?, ?, 'draft')`,
+          user, source, title, JSON.stringify(choices));
+      });
+    },
+    openPoll(user, id) {
+      return run(`UPDATE community_polls SET state = 'active', opened_at = ?
+        WHERE id = ? AND creator_id = ? AND state = 'draft'
+          AND NOT EXISTS (SELECT 1 FROM community_polls WHERE state = 'active')`, Date.now(), id, user).changes > 0;
+    },
+    closePoll(id) {
+      return run("UPDATE community_polls SET state = 'closed', closed_at = ? WHERE id = ? AND state = 'active'",
+        Date.now(), id).changes > 0;
+    },
+    voteInPoll(user, id, choice) {
+      return transaction(() => {
+        if (!get(`SELECT 1 FROM community_polls WHERE id = ? AND state = 'active'
+          AND ? BETWEEN 0 AND json_array_length(choices) - 1`, id, choice)) return false;
+        join(user);
+        run(`INSERT INTO community_poll_votes VALUES (?, ?, ?)
+          ON CONFLICT(user_id, poll_id) DO UPDATE SET choice = excluded.choice`, user, id, choice);
+        return true;
+      });
+    },
+    pollResults(user, id) {
       return {
-        choice: get("SELECT choice FROM poll_votes WHERE user_id = ? AND day = ?", user, day)?.choice ?? null,
-        counts: all("SELECT choice, COUNT(*) AS votes FROM poll_votes WHERE day = ? GROUP BY choice", day)
+        choice: get("SELECT choice FROM community_poll_votes WHERE user_id = ? AND poll_id = ?", user, id)?.choice ?? null,
+        counts: all("SELECT choice, COUNT(*) AS votes FROM community_poll_votes WHERE poll_id = ? GROUP BY choice", id)
       };
     },
     profile(user) {
       const activity = get(`SELECT
         (SELECT COUNT(*) FROM onboarding WHERE user_id = $user) AS steps,
-        (SELECT COUNT(*) FROM poll_votes WHERE user_id = $user) AS polls,
+        ((SELECT COUNT(*) FROM poll_votes WHERE user_id = $user) +
+         (SELECT COUNT(*) FROM community_poll_votes WHERE user_id = $user)) AS polls,
         (SELECT COUNT(*) FROM bookmarks WHERE user_id = $user) AS bookmarks,
         (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id = r.event_id
           WHERE r.user_id = $user AND e.cancelled_at IS NULL AND e.starts_at > $now) AS meetings,

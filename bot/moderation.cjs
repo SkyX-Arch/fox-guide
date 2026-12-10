@@ -1,6 +1,7 @@
 "use strict";
 
 const { isAdmin } = require("./team.cjs");
+const { pollLink } = require("./engagement.cjs");
 const sanctions = new Set(["warn", "warns", "unwarn", "mute", "unmute", "ban", "unban", "kick", "modexempt", "modunexempt"]);
 const settingsCommands = new Set(["chatid", "modsettings", "modrules", "modinvite", "modpoll"]);
 const groupTypes = new Set(["group", "supergroup"]);
@@ -153,8 +154,10 @@ async function groupCommand(message, api, config, store, username) {
       return say(`Начислено ${points} опыта. Причина появится в профиле участника.`);
     }
     if (command === "modpoll") {
-      return say("Опрос дня открыт. Выбери вариант в личном чате с Лисом.", [[
-        { text: "Проголосовать", url: `https://t.me/${username}?start=poll` }
+      const poll = store.currentPoll();
+      if (!poll) return say("Сейчас нет открытых опросов. Открой голосование через /poll_admin в личном чате с Лисом.");
+      return say(`Открыт опрос\n\n${poll.title}`, [[
+        { text: "Проголосовать", url: pollLink(username, poll.id) }
       ]]);
     }
     const managesRules = settingsCommands.has(command) || ["modexempt", "modunexempt"].includes(command);
@@ -169,7 +172,7 @@ async function groupCommand(message, api, config, store, username) {
         "Настройка: /modrules <HTTPS-ссылка> · /modrules off · /modinvite",
         "Санкции: /warn · /warns · /unwarn · /mute [минуты] · /unmute · /ban · /unban · /kick",
         `Мут по умолчанию: ${config.defaultMute ?? 60} мин. Автомут: ${config.warnThreshold ? `после ${config.warnThreshold} предупреждений на ${config.warningMute} мин.` : "выключен"}`,
-        "Интерактив: /modpoll · /xp <баллы> <причина>",
+        "Интерактив: /modpoll — поделиться открытым опросом · /xp <баллы> <причина>",
         "Исключения из допуска: /modexempt · /modunexempt",
         ...(config.disabledCommands?.size ? [`Отключены в настройках: ${[...config.disabledCommands].map(name => `/${name}`).join(", ")}`] : []),
         "Для санкции укажи числовой ID или ответь на сообщение участника."

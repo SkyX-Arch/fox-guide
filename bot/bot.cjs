@@ -28,7 +28,7 @@ async function handleUpdate(update, api, config, store, username, team) {
   const user = (callback?.from ?? message?.from)?.id;
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user) || user !== message.chat.id) return;
 
-  const context = { user, store, config, admin: config.adminIds.has(user) || Boolean(team?.has(user)) };
+  const context = { user, store, config, username, admin: config.adminIds.has(user) || Boolean(team?.has(user)) };
   if (message.chat_shared) {
     if (context.admin) return acceptSharedChat(api, user, message.chat_shared, config, store);
     return;
@@ -60,8 +60,9 @@ async function handleUpdate(update, api, config, store, username, team) {
       if (command === "article") return handleEditorial(api, context, "open");
       const articleId = command === "start" && payload?.startsWith("material_") ? payload.slice(9) : undefined;
       const published = articleId && store.isPublishedArticle(botId(config), articleId) ? `article:${articleId}` : undefined;
-      const page = (command === "start" ? startScreens.get(payload) ?? published : undefined) ?? commandScreens.get(command);
-      if (command === "poll_set") result = setPoll(text.slice(address.length + 1).trim(), context);
+      const poll = command === "start" && /^poll_[1-9]\d*$/.test(payload ?? "") ? `poll:${payload.slice(5)}` : undefined;
+      const page = (command === "start" ? startScreens.get(payload) ?? published ?? poll : undefined) ?? commandScreens.get(command);
+      if (command === "poll_set") result = setPoll(text.slice(address.length + 1).trim(), message.message_id, context);
       else result = page ? navigate(page, context) : showPage("help", context);
     } else {
       result = consumeText(message, update.update_id, context);
@@ -92,7 +93,7 @@ async function handleUpdate(update, api, config, store, username, team) {
 }
 
 function navigate(page, context) {
-  if (!["event_begin", "suggest_begin", "draft_cancel"].includes(page)) context.store.cancelDraft(context.user);
+  if (!["event_begin", "suggest_begin", "poll_edit", "draft_cancel"].includes(page)) context.store.cancelDraft(context.user);
   return showPage(page, context);
 }
 

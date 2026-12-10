@@ -23,7 +23,7 @@ function communityProgress({ steps, polls, bookmarks = 0, signups = 0, messages 
       { title: "Первые шаги", detail: "Пройти все три шага знакомства", earned: steps >= 3 },
       { title: "Первый голос", detail: "Ответить в одном опросе", earned: polls >= 1 },
       { title: "Три мнения", detail: "Ответить в трёх опросах", earned: polls >= 3 },
-      { title: "Голос сообщества", detail: "Ответить в семи ежедневных опросах", earned: polls >= 7 },
+      { title: "Голос сообщества", detail: "Ответить в семи опросах", earned: polls >= 7 },
       { title: "На потом", detail: "Сохранить первую статью", earned: bookmarks >= 1 },
       { title: "Своя подборка", detail: "Собрать три закладки", earned: bookmarks >= 3 },
       { title: "До встречи", detail: "Записаться на встречу", earned: signups >= 1 },

@@ -3,66 +3,111 @@
 const { createHmac } = require("node:crypto");
 const { communityDay } = require("../docs/content.js");
 
-const polls = [
-  ["Какой формат встречи тебе сейчас ближе?", "Тематическое обсуждение", "Вечер знакомств", "Игровая встреча"],
-  ["О чём хочется почитать на этой неделе?", "Личные границы", "Отношения", "Самопринятие"],
-  ["Когда было бы удобнее встретиться в чате?", "Вечер буднего дня", "Днём в выходные", "Вечером в выходные"],
-  ["Как тебе удобнее участвовать в обсуждениях?", "Отвечать одним сообщением", "Присоединяться к диалогу", "Читать и голосовать"],
-  ["Какой материал ты обычно дочитываешь?", "Короткую заметку", "Разбор ситуации", "Подборку вопросов"],
-  ["Какой интерактив попробовать следующим?", "Общий вопрос недели", "Обмен рекомендациями", "Тематическая встреча"],
-  ["Что помогает включиться в новый чат?", "Понятные первые шаги", "Тема для знакомства", "Небольшое совместное дело"]
-];
+const button = (text, callback_data) => ({ text, callback_data });
+const back = [button("← Все опросы", "poll")];
+const forbidden = () => ({ text: "Эта функция доступна команде.", rows: [] });
+const input = "Пришли вопрос и от 2 до 6 вариантов через |.\n\nНапример: Когда удобнее встретиться? | В пятницу | В субботу";
+const pollLink = (username, id) => `https://t.me/${username}?start=poll_${id}`;
 
-function pollDay(config, now = new Date()) {
-  return communityDay(now, config.timeZone);
-}
-
-function pollPage(context, vote) {
-  const day = pollDay(context.config);
-  const index = Math.floor(Date.parse(day) / 86400000) % polls.length;
-  const [title, ...options] = polls[index];
-  const custom = context.store.dailyPoll(day);
-  const choices = custom ? JSON.parse(custom.choices) : options;
-  const revision = custom?.revision ?? 0;
-  let notice = "";
-  if (vote) {
-    const [voteDay, version, choice] = vote;
-    if (voteDay === day && Number(version) === revision && /^[012]$/.test(choice)) {
-      context.store.join(context.user);
-      context.store.vote(context.user, day, Number(choice));
-    } else {
-      notice = "Этот опрос обновился. Выбери ответ на текущий вопрос.\n\n";
-    }
-  }
-
-  const { counts, choice } = context.store.poll(context.user, day);
+function pollStats(store, user, poll) {
+  const { counts, choice } = store.pollResults(user, poll.id);
+  const choices = JSON.parse(poll.choices);
   const tally = new Map(counts.map(row => [row.choice, row.votes]));
   const total = counts.reduce((sum, row) => sum + row.votes, 0);
-  const results = choice === null ? "Выбери вариант, чтобы увидеть распределение голосов."
-    : choices.map((answer, id) => `${answer} — ${tally.get(id) ?? 0}`).join("\n") + `\n\nУчастников: ${total}.`;
+  const summary = [...choices.map((answer, id) => `${answer} — ${tally.get(id) ?? 0}`),
+    "", `Участников: ${total}.`].join("\n");
+  return { choice, choices, summary };
+}
+
+function pollPage({ store, user }, id, choice, notice = "") {
+  const poll = id === undefined ? store.currentPoll() : store.publishedPoll(id);
+  if (!poll) {
+    const last = store.latestClosedPoll();
+    return {
+      text: `${notice}Опросы\n\n${id === undefined ? "Сейчас нет открытых опросов." : "Этот опрос недоступен."}`,
+      rows: [
+        ...(last ? [[button("Результаты последнего опроса", `poll:${last.id}`)]] : []),
+        id === undefined ? [button("← Главное меню", "home")] : back
+      ]
+    };
+  }
+  if (choice !== undefined && !store.voteInPoll(user, poll.id, choice)) {
+    notice = poll.state === "closed" ? "" : "Этот вариант недоступен.\n\n";
+  }
+  const voting = poll.state === "active";
+  const results = pollStats(store, user, poll);
+  const summary = voting && results.choice === null ? "Выбери вариант. Ответ можно изменить до закрытия опроса." : results.summary;
   return {
-    text: `${notice}Опрос дня\n\n${custom?.title ?? title}\n\n${results}`,
+    text: `${notice}${voting ? "Опрос" : "Опрос завершён"}\n\n${poll.title}\n\n${summary}`,
     rows: [
-      ...choices.map((answer, id) => [{
-        text: `${id === choice ? "✓ " : ""}${answer}`,
-        callback_data: `vote:${day}:${revision}:${id}`
-      }]),
-      [{ text: "← В профиль", callback_data: "profile" }]
+      ...(voting ? results.choices.map((answer, index) => [
+        button(`${index === results.choice ? "✓ " : ""}${answer}`, `vote:${poll.id}:${index}`)
+      ]) : []),
+      id === undefined ? [button("← Главное меню", "home")] : back
     ]
   };
 }
 
-function setPoll(text, context) {
-  if (!context.admin) return { text: "Эта функция доступна команде.", rows: [] };
+function editPoll(context) {
+  if (!context.admin) return forbidden();
+  context.store.join(context.user);
+  context.store.startDraft(context.user, "poll");
+  return { text: input, rows: [[button("← Управление опросами", "poll_admin")]] };
+}
+
+function setPoll(text, source, context) {
+  if (!context.admin) return forbidden();
   const [title, ...choices] = text.split("|").map(part => part.trim());
-  if (!title || title.length > 200 || choices.length !== 3 ||
-      choices.some(choice => !choice || choice.length > 60) || new Set(choices).size !== 3) {
-    return { text: "Формат: /poll_set Вопрос | Вариант 1 | Вариант 2 | Вариант 3", rows: [] };
+  if (!title || title.length > 200 || choices.length < 2 || choices.length > 6 ||
+      choices.some(choice => !choice || choice.length > 60 || /[\r\n]/.test(choice)) ||
+      new Set(choices.map(choice => choice.toLocaleLowerCase("ru"))).size !== choices.length) {
+    return { text: `Вопрос — до 200 символов. Варианты должны отличаться и занимать до 60 символов каждый.\n\n${input}`,
+      rows: [[button("← Управление опросами", "poll_admin")]] };
   }
-  if (!context.store.setDailyPoll(pollDay(context.config), title, choices)) {
-    return { text: "В сегодняшнем опросе уже есть голоса. Следующий опрос можно задать завтра.", rows: [] };
+  context.store.savePollDraft(context.user, source, title, choices);
+  return managePoll(context);
+}
+
+function managePoll(context, action, id) {
+  if (!context.admin) return forbidden();
+  const { store, user, username } = context;
+  let current = store.currentPoll();
+  let notice = "";
+  if (action === "open" && (!current || current.id !== id)) {
+    if (current) notice = "Сначала закрой открытый опрос. Черновик сохранён.";
+    else if (id !== undefined && store.openPoll(user, id)) current = store.currentPoll();
+    else notice = "Черновик уже заменён или недоступен.";
   }
-  return pollPage(context);
+  if (action === "confirm_close" && id !== undefined && current?.id === id) {
+    return { text: `Закрыть опрос «${current.title}»? Участники смогут посмотреть результаты.`,
+      rows: [[button("Да, закрыть опрос", `poll_close:${id}`)], [button("← Управление опросами", "poll_admin")]] };
+  }
+  if (action === "close" && id !== undefined) {
+    if (store.closePoll(id)) {
+      const results = pollPage(context, id);
+      results.rows.unshift([button("← Управление опросами", "poll_admin")]);
+      return results;
+    }
+    notice = "Этот опрос уже закрыт или недоступен.";
+  }
+  const draft = store.pollDraft(user);
+  const rows = [];
+  const texts = ["Управление опросами", notice, current
+    ? `Открыт опрос «${current.title}»\n${pollStats(store, user, current).summary}`
+    : "Сейчас нет открытых опросов."].filter(Boolean);
+  if (current) {
+    rows.push([button("Закрыть опрос", `poll_confirm_close:${current.id}`)]);
+    if (username) rows.push([{ text: "Скопировать ссылку", copy_text: { text: pollLink(username, current.id) } }]);
+  }
+  if (draft) {
+    texts.push(`Предпросмотр черновика\n${draft.title}\n\n${JSON.parse(draft.choices).map(choice => `• ${choice}`).join("\n")}`);
+    if (!current) rows.push([button("Открыть голосование", `poll_open:${draft.id}`)]);
+  }
+  rows.push([button(draft ? "Изменить черновик" : "Создать опрос", "poll_edit")]);
+  const last = store.latestClosedPoll();
+  if (last) rows.push([button("Результаты последнего опроса", `poll:${last.id}`)]);
+  rows.push([button("← Панель команды", "admin")]);
+  return { text: texts.join("\n\n"), rows };
 }
 
 function scoreMessage(message, config, store) {
@@ -75,10 +120,10 @@ function scoreMessage(message, config, store) {
   if (letters.length < 20 || new Set(letters).size < 6) return;
   store.recordChatExperience({
     chat: message.chat.id, message: message.message_id, user: message.from.id,
-    day: pollDay(config, new Date(message.date * 1000)), date: message.date,
+    day: communityDay(new Date(message.date * 1000), config.timeZone), date: message.date,
     digest: createHmac("sha256", config.token).update(letters).digest("base64url"),
     points: config.xpPerMessage, dailyLimit: config.xpDailyMessages, cooldown: config.xpCooldown
   });
 }
 
-module.exports = { pollPage, setPoll, scoreMessage };
+module.exports = { editPoll, managePoll, pollLink, pollPage, setPoll, scoreMessage };
