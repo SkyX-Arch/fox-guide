@@ -2,6 +2,24 @@
 
 const { isAdmin } = require("./team.cjs");
 const { pollLink } = require("./engagement.cjs");
+const moderationMenu = {
+  warn: "Выдать предупреждение",
+  warns: "Посмотреть предупреждения",
+  unwarn: "Снять предупреждение",
+  mute: "Выдать мут",
+  unmute: "Снять мут",
+  ban: "Заблокировать участника",
+  unban: "Снять блокировку",
+  kick: "Исключить участника",
+  modexempt: "Добавить исключение из допуска",
+  modunexempt: "Убрать исключение из допуска",
+  modpoll: "Поделиться открытым опросом",
+  modsettings: "Настройки модерации",
+  modrules: "Настроить допуск по правилам",
+  modinvite: "Создать приглашение с заявкой",
+  xp: "Начислить опыт участнику",
+  chatid: "Узнать ID группы"
+};
 const sanctions = new Set(["warn", "warns", "unwarn", "mute", "unmute", "ban", "unban", "kick", "modexempt", "modunexempt"]);
 const settingsCommands = new Set(["chatid", "modsettings", "modrules", "modinvite", "modpoll"]);
 const groupTypes = new Set(["group", "supergroup"]);
@@ -173,6 +191,7 @@ async function groupCommand(message, api, config, store, username) {
         "Санкции: /warn · /warns · /unwarn · /mute [минуты] · /unmute · /ban · /unban · /kick",
         `Мут по умолчанию: ${config.defaultMute ?? 60} мин. Автомут: ${config.warnThreshold ? `после ${config.warnThreshold} предупреждений на ${config.warningMute} мин.` : "выключен"}`,
         "Интерактив: /modpoll — поделиться открытым опросом · /xp <баллы> <причина>",
+        "Анонимные жалобы: /reports",
         "Исключения из допуска: /modexempt · /modunexempt",
         ...(config.disabledCommands?.size ? [`Отключены в настройках: ${[...config.disabledCommands].map(name => `/${name}`).join(", ")}`] : []),
         "Для санкции укажи числовой ID или ответь на сообщение участника."
@@ -248,4 +267,4 @@ async function groupCommand(message, api, config, store, username) {
   }
 }
 
-module.exports = { groupCommand, handleJoin, handleConsent };
+module.exports = { groupCommand, handleJoin, handleConsent, moderationMenu };

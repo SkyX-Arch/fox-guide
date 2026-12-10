@@ -15,15 +15,17 @@ const { teamDirectory } = require("./team.cjs");
 const { acceptSharedChat, botId, chooseChat, observeManagedChats, rememberMembership } = require("./discovery.cjs");
 const { handleEditorial } = require("./editorial.cjs");
 const { registerTopicCommands, replyToTopicCommand } = require("./topic-commands.cjs");
+const { handleReportCallback } = require("./topic-reports.cjs");
 
 async function handleUpdate(update, api, config, store, username, team, topicCommands = false) {
   if (update.my_chat_member) return rememberMembership(update.my_chat_member, config, store);
   if (update.chat_join_request) return handleJoin(update.chat_join_request, api, config, store);
   const callback = update.callback_query;
   if (callback?.data?.startsWith("gate:")) return handleConsent(callback, api, config, store);
+  if (callback?.data?.startsWith("report:")) return handleReportCallback(callback, api, config, store);
   const message = callback?.message ?? update.message;
   if (!callback && message?.chat?.type !== "private" && message) {
-    if (await replyToTopicCommand(message, api, config, username, topicCommands)) return;
+    if (await replyToTopicCommand(message, api, config, store, username, topicCommands)) return;
     scoreMessage(message, config, store);
     return groupCommand(message, api, config, store, username);
   }
@@ -145,6 +147,7 @@ async function runBot(api, config, store, signal, log = console) {
     try {
       if (Date.now() >= nextPrune) {
         store.pruneChatReceipts();
+        store.pruneReports();
         nextPrune = Date.now() + 3600000;
       }
       if (!bot) bot = await api("getMe");

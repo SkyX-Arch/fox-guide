@@ -78,23 +78,32 @@ function fixture(t, options = config) {
   };
 }
 
-test("Telegram регистрирует три личные команды только в настроенной группе", async () => {
+test("Telegram показывает модерацию только админам, сохраняя личные команды обоим спискам", async () => {
   const calls = [];
-  let published = [{ command: "help", description: "Команды" }];
+  const published = new Map([["chat", [{ command: "help", description: "Команды" }]]]);
   const api = async (method, params) => {
     calls.push({ method, params });
-    if (method === "getMyCommands") return published;
-    published = params.commands;
+    if (method === "getMyCommands") return published.get(params.scope.type) ?? [];
+    published.set(params.scope.type, params.commands);
     return true;
   };
-  const settings = { ...config, webAppUrl: "https://example.test/fox/" };
+  const settings = { ...config, webAppUrl: "https://example.test/fox/", disabledCommands: new Set(["ban"]) };
   const log = { warn() {} };
-  assert.equal(await registerTopicCommands(api, settings, {}, log), false);
+  assert.equal(await registerTopicCommands(api, { ...settings, modChatId: undefined }, {}, log), false);
   assert.equal(calls.length, 0);
   assert.equal(await registerTopicCommands(api, settings, { has_main_web_app: true }, log), true);
   assert.deepEqual(calls[1].params.scope, { type: "chat", chat_id: chat });
-  assert.deepEqual(published.filter(item => item.is_ephemeral).map(item => item.command), ["poll", "materials", "profile"]);
-  assert.equal(published.at(-1).command, "help");
+  assert.deepEqual(calls[4].params.scope, { type: "chat_administrators", chat_id: chat });
+  const members = published.get("chat");
+  const admins = published.get("chat_administrators");
+  assert.deepEqual(members.filter(item => item.is_ephemeral).map(item => item.command),
+    ["poll", "materials", "profile", "menu", "report"]);
+  assert.equal(members.at(-1).command, "help");
+  assert.ok(admins.some(item => item.command === "menu" && item.is_ephemeral));
+  assert.ok(admins.some(item => item.command === "reports" && item.is_ephemeral));
+  assert.ok(admins.some(item => item.command === "mute" && !item.is_ephemeral));
+  assert.ok(!members.some(item => item.command === "mute" || item.command === "reports"));
+  assert.ok(!admins.some(item => item.command === "ban"));
 });
 
 test("участник получает подписанный переход только в личном ответе исходного топика", async t => {
@@ -128,6 +137,65 @@ test("участник получает подписанный переход т
   await invoke("/poll", { chat: { id: -555, type: "supergroup" } });
   await invoke("/poll", {}, false);
   assert.equal(bot.actions.length, 3);
+  await invoke("/menu");
+  const { params } = bot.last();
+  assert.deepEqual(params.ephemeral_message_parameters, { receiver_user_id: 11 });
+  assert.deepEqual(params.reply_markup.inline_keyboard.map(row =>
+    new URL(row[0].url).searchParams.get("startapp").split("_", 1)[0]), ["polls", "materials", "profile"]);
+});
+
+test("личная жалоба скрывает автора, объединяется с дубликатами и видна только админам группы", async t => {
+  const bot = fixture(t);
+  const send = async (user, command, changes = {}) => {
+    const update = bot.makeText(user, command);
+    Object.assign(update.message, { ephemeral_message_id: 43, message_thread_id: 44, ...changes });
+    await bot.send(update, undefined, true);
+  };
+  await send(11, "/report", { reply_to_message: { from: { id: 12 }, chat: { id: chat }, message_id: 50 } });
+  assert.equal(bot.last().method, "sendMessage");
+  assert.deepEqual(bot.last().params.ephemeral_message_parameters, { receiver_user_id: 11 });
+  assert.equal(bot.last().params.message_thread_id, 44);
+  assert.match(bot.last().params.text, /передана модераторам/);
+  const link = "https://t.me/c/12345/44/50";
+  await send(11, `/report ${link}`);
+  assert.match(bot.last().params.text, /уже отправлена/);
+  await send(11, "/report https://t.me/c/99999/50");
+  assert.match(bot.last().params.text, /из этой группы/);
+  assert.equal(bot.store.pendingReports(chat, 10, 0).length, 1);
+  await send(13, `/report ${link}`);
+  assert.equal(bot.store.pendingReports(chat, 10, 0)[0].complaints, 2);
+  await send(12, "/reports");
+  assert.match(bot.last().params.text, /доступна администраторам/);
+  await send(90, "/reports");
+  const answer = bot.last().params;
+  assert.deepEqual(answer.ephemeral_message_parameters, { receiver_user_id: 90 });
+  const [original, done] = answer.reply_markup.inline_keyboard[0];
+  assert.equal(original.url, "https://t.me/c/12345/50?thread=44");
+  assert.doesNotMatch(JSON.stringify(answer), /receiver_user_id":11|user_id":11/);
+  const callback = user => bot.send({ callback_query: {
+    id: "action", from: { id: user }, data: done.callback_data,
+    message: { chat: { id: chat, type: "supergroup" }, ephemeral_message_id: 70, receiver_user: { id: user } }
+  } });
+  await callback(12);
+  assert.equal(bot.store.pendingReports(chat, 10, 0).length, 1);
+  await callback(90);
+  assert.equal(bot.last().method, "editEphemeralMessageText");
+  assert.equal(bot.last().params.receiver_user_id, 90);
+  assert.equal(bot.store.pendingReports(chat, 10, 0).length, 0);
+  await send(12, `/report ${link}`);
+  assert.match(bot.last().params.text, /передана модераторам/);
+  assert.equal(bot.store.pendingReports(chat, 10, 0).length, 0);
+});
+
+test("суточный лимит жалоб сбрасывается, а устаревшие жалобы очищаются", t => {
+  const bot = fixture(t);
+  const now = 1760000000000;
+  for (const id of [1, 2, 3]) assert.equal(bot.store.lodgeReport(chat, id, 44, "actor-a", `receipt${id}`, now), "accepted");
+  assert.equal(bot.store.lodgeReport(chat, 4, 44, "actor-a", "receipt4", now), "limited");
+  bot.store.pruneReports(now + 86400001);
+  assert.equal(bot.store.lodgeReport(chat, 4, 44, "actor-a", "receipt4", now + 86400001), "accepted");
+  bot.store.pruneReports(now + 32 * 86400000);
+  assert.equal(bot.store.pendingReports(chat, 10, 0).length, 0);
 });
 
 test("команда открывает и закрывает опрос вручную, старые кнопки не голосуют в новом", async t => {

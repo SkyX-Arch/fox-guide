@@ -3,13 +3,14 @@
 const sqlite = require("node:sqlite");
 const Database = sqlite.Database ?? sqlite.DatabaseSync;
 const receiptLifetime = 48 * 3600;
+const dayMs = 86400000;
 
 function openStore(filename) {
   const db = new Database(filename);
   try {
     db.exec("PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; BEGIN IMMEDIATE;");
     const { user_version: version } = db.prepare("PRAGMA user_version").get();
-    if (version > 6) throw new Error("База создана более новой версией Лиса.");
+    if (version > 7) throw new Error("База создана более новой версией Лиса.");
     if (!version) db.exec(`
       CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY,
@@ -228,6 +229,29 @@ function openStore(filename) {
       DROP TABLE daily_polls;
       CREATE INDEX suggestions_pending_by_user ON suggestions(user_id) WHERE reviewed_at IS NULL;
       PRAGMA user_version = 6;
+    `);
+    if (version < 7) db.exec(`
+      CREATE TABLE moderation_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        thread_id INTEGER,
+        complaints INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        resolved_at INTEGER,
+        UNIQUE (chat_id, message_id)
+      ) STRICT;
+      CREATE INDEX open_moderation_reports ON moderation_reports(chat_id, id) WHERE resolved_at IS NULL;
+      CREATE TABLE report_receipts (
+        chat_id INTEGER NOT NULL,
+        receipt TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, receipt)
+      ) STRICT;
+      CREATE INDEX report_receipts_by_actor ON report_receipts(chat_id, actor, created_at);
+      CREATE INDEX report_receipts_expiry ON report_receipts(created_at);
+      PRAGMA user_version = 7;
     `);
     db.exec("COMMIT;");
   } catch (error) {
@@ -546,6 +570,43 @@ function openStore(filename) {
     },
     modAction(chat, message) {
       return get("SELECT action FROM moderation_actions WHERE chat_id = ? AND message_id = ?", chat, message);
+    },
+    lodgeReport(chat, message, thread, actor, receipt, now = Date.now()) {
+      return transaction(() => {
+        const cutoff = now - dayMs;
+        const report = get("SELECT resolved_at FROM moderation_reports WHERE chat_id = ? AND message_id = ?", chat, message);
+        const existing = get("SELECT created_at FROM report_receipts WHERE chat_id = ? AND receipt = ?", chat, receipt);
+        if (existing?.created_at >= cutoff) return "duplicate";
+        if (get("SELECT COUNT(*) AS n FROM report_receipts WHERE chat_id = ? AND actor = ? AND created_at >= ?", chat, actor, cutoff).n >= 3) {
+          return "limited";
+        }
+        if (!report && get("SELECT COUNT(*) AS n FROM moderation_reports WHERE chat_id = ? AND resolved_at IS NULL", chat).n >= 100) {
+          return "full";
+        }
+        if (get("SELECT COUNT(*) AS n FROM report_receipts WHERE chat_id = ? AND created_at >= ?", chat, cutoff).n >= 1000) {
+          return "full";
+        }
+        run(`INSERT INTO report_receipts VALUES (?, ?, ?, ?) ON CONFLICT(chat_id, receipt)
+          DO UPDATE SET created_at = excluded.created_at`, chat, receipt, actor, now);
+        run(`INSERT INTO moderation_reports (chat_id, message_id, thread_id, created_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT(chat_id, message_id) DO UPDATE SET complaints = complaints + 1 WHERE resolved_at IS NULL`,
+          chat, message, thread, now);
+        return "accepted";
+      });
+    },
+    pendingReports(chat, limit, offset) {
+      return all(`SELECT id, message_id, thread_id, complaints FROM moderation_reports
+        WHERE chat_id = ? AND resolved_at IS NULL ORDER BY id LIMIT ? OFFSET ?`, chat, limit, offset);
+    },
+    resolveReport(chat, id) {
+      return run("UPDATE moderation_reports SET resolved_at = ? WHERE chat_id = ? AND id = ? AND resolved_at IS NULL",
+        Date.now(), chat, id).changes > 0;
+    },
+    pruneReports(now = Date.now()) {
+      transaction(() => {
+        run("DELETE FROM report_receipts WHERE created_at < ?", now - dayMs);
+        run("DELETE FROM moderation_reports WHERE created_at < ? OR resolved_at < ?", now - 30 * dayMs, now - 7 * dayMs);
+      });
     },
     recordModAction(chat, message, target, moderator, action, reason) {
       run("INSERT OR IGNORE INTO moderation_actions VALUES (?, ?, ?, ?, ?, ?, ?)",
