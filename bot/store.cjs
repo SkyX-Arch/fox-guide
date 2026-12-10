@@ -2,15 +2,15 @@
 
 const sqlite = require("node:sqlite");
 const Database = sqlite.Database ?? sqlite.DatabaseSync;
+const receiptLifetime = 48 * 3600;
 
 function openStore(filename) {
   const db = new Database(filename);
   try {
-    db.exec("PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
+    db.exec("PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; BEGIN IMMEDIATE;");
     const { user_version: version } = db.prepare("PRAGMA user_version").get();
-    if (version > 5) throw new Error("База создана более новой версией Лиса.");
+    if (version > 6) throw new Error("База создана более новой версией Лиса.");
     if (!version) db.exec(`
-      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY,
         joined_at INTEGER NOT NULL
@@ -55,10 +55,8 @@ function openStore(filename) {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS suggestions_by_status ON suggestions(reviewed_at, id);
       PRAGMA user_version = 1;
-      COMMIT;
     `);
     if (version < 2) db.exec(`
-      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS poll_votes (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         day TEXT NOT NULL,
@@ -109,10 +107,8 @@ function openStore(filename) {
       CREATE INDEX IF NOT EXISTS moderation_actions_by_target
         ON moderation_actions(chat_id, target_id, action);
       PRAGMA user_version = 2;
-      COMMIT;
     `);
     if (version < 3) db.exec(`
-      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS chat_experience (
         chat_id INTEGER NOT NULL,
         message_id INTEGER NOT NULL,
@@ -136,10 +132,8 @@ function openStore(filename) {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS experience_grants_user ON experience_grants(user_id);
       PRAGMA user_version = 3;
-      COMMIT;
     `);
     if (version < 4) db.exec(`
-      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS managed_chats (
         bot_id INTEGER NOT NULL,
         chat_id INTEGER NOT NULL,
@@ -167,10 +161,8 @@ function openStore(filename) {
         PRIMARY KEY (bot_id, slug)
       ) STRICT;
       PRAGMA user_version = 4;
-      COMMIT;
     `);
     if (version < 5) db.exec(`
-      BEGIN IMMEDIATE;
       CREATE TABLE drafts_v5 (
         user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         kind TEXT NOT NULL CHECK (kind IN ('suggestion', 'event', 'poll'))
@@ -200,8 +192,44 @@ function openStore(filename) {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS community_poll_results ON community_poll_votes(poll_id, choice);
       PRAGMA user_version = 5;
-      COMMIT;
     `);
+    if (version < 6) db.exec(`
+      CREATE TABLE chat_experience_totals (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        messages INTEGER NOT NULL,
+        days INTEGER NOT NULL,
+        points INTEGER NOT NULL,
+        last_day TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO chat_experience_totals
+        SELECT user_id, COUNT(*), COUNT(DISTINCT day), SUM(points), MAX(day)
+        FROM chat_experience GROUP BY user_id;
+      CREATE INDEX chat_experience_expiry ON chat_experience(sent_at);
+      CREATE TABLE poll_participation (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        total INTEGER NOT NULL
+      ) STRICT;
+      INSERT INTO poll_participation SELECT user_id, COUNT(*) FROM (
+        SELECT user_id FROM poll_votes
+        UNION ALL
+        SELECT v.user_id FROM community_poll_votes v JOIN community_polls p ON p.id = v.poll_id WHERE p.state = 'closed'
+      ) GROUP BY user_id;
+      CREATE TABLE poll_tallies (
+        poll_id INTEGER NOT NULL REFERENCES community_polls(id),
+        choice INTEGER NOT NULL,
+        votes INTEGER NOT NULL,
+        PRIMARY KEY (poll_id, choice)
+      ) STRICT;
+      INSERT INTO poll_tallies
+        SELECT v.poll_id, v.choice, COUNT(*) FROM community_poll_votes v
+        JOIN community_polls p ON p.id = v.poll_id WHERE p.state = 'closed' GROUP BY v.poll_id, v.choice;
+      DELETE FROM community_poll_votes WHERE poll_id IN (SELECT id FROM community_polls WHERE state = 'closed');
+      DROP TABLE poll_votes;
+      DROP TABLE daily_polls;
+      CREATE INDEX suggestions_pending_by_user ON suggestions(user_id) WHERE reviewed_at IS NULL;
+      PRAGMA user_version = 6;
+    `);
+    db.exec("COMMIT;");
   } catch (error) {
     db.close();
     throw error;
@@ -320,6 +348,11 @@ function openStore(filename) {
     },
     createSuggestion(user, message, body) {
       return completeDraft(user, () => {
+        const duplicate = get("SELECT id FROM suggestions WHERE user_id = ? AND source_message = ?", user, message);
+        if (duplicate) return duplicate.id;
+        if (get("SELECT COUNT(*) AS pending FROM suggestions WHERE user_id = ? AND reviewed_at IS NULL", user).pending >= 3) {
+          return undefined;
+        }
         run("INSERT OR IGNORE INTO suggestions (user_id, source_message, body) VALUES (?, ?, ?)", user, message, body);
         return get("SELECT id FROM suggestions WHERE user_id = ? AND source_message = ?", user, message).id;
       });
@@ -404,8 +437,16 @@ function openStore(filename) {
           AND NOT EXISTS (SELECT 1 FROM community_polls WHERE state = 'active')`, Date.now(), id, user).changes > 0;
     },
     closePoll(id) {
-      return run("UPDATE community_polls SET state = 'closed', closed_at = ? WHERE id = ? AND state = 'active'",
-        Date.now(), id).changes > 0;
+      return transaction(() => {
+        const changed = run("UPDATE community_polls SET state = 'closed', closed_at = ? WHERE id = ? AND state = 'active'",
+          Date.now(), id).changes;
+        if (!changed) return false;
+        run("INSERT INTO poll_tallies SELECT poll_id, choice, COUNT(*) FROM community_poll_votes WHERE poll_id = ? GROUP BY choice", id);
+        run(`INSERT INTO poll_participation SELECT user_id, 1 FROM community_poll_votes WHERE poll_id = ?
+          ON CONFLICT(user_id) DO UPDATE SET total = poll_participation.total + 1`, id);
+        run("DELETE FROM community_poll_votes WHERE poll_id = ?", id);
+        return true;
+      });
     },
     voteInPoll(user, id, choice) {
       return transaction(() => {
@@ -413,43 +454,55 @@ function openStore(filename) {
           AND ? BETWEEN 0 AND json_array_length(choices) - 1`, id, choice)) return false;
         join(user);
         run(`INSERT INTO community_poll_votes VALUES (?, ?, ?)
-          ON CONFLICT(user_id, poll_id) DO UPDATE SET choice = excluded.choice`, user, id, choice);
+          ON CONFLICT(user_id, poll_id) DO UPDATE SET choice = excluded.choice
+          WHERE community_poll_votes.choice <> excluded.choice`, user, id, choice);
         return true;
       });
     },
     pollResults(user, id) {
       return {
         choice: get("SELECT choice FROM community_poll_votes WHERE user_id = ? AND poll_id = ?", user, id)?.choice ?? null,
-        counts: all("SELECT choice, COUNT(*) AS votes FROM community_poll_votes WHERE poll_id = ? GROUP BY choice", id)
+        counts: all(`SELECT choice, votes FROM poll_tallies WHERE poll_id = ?
+          UNION ALL SELECT choice, COUNT(*) FROM community_poll_votes WHERE poll_id = ? GROUP BY choice`, id, id)
       };
     },
     profile(user) {
       const activity = get(`SELECT
         (SELECT COUNT(*) FROM onboarding WHERE user_id = $user) AS steps,
-        ((SELECT COUNT(*) FROM poll_votes WHERE user_id = $user) +
+        (COALESCE((SELECT total FROM poll_participation WHERE user_id = $user), 0) +
          (SELECT COUNT(*) FROM community_poll_votes WHERE user_id = $user)) AS polls,
         (SELECT COUNT(*) FROM bookmarks WHERE user_id = $user) AS bookmarks,
         (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id = r.event_id
           WHERE r.user_id = $user AND e.cancelled_at IS NULL AND e.starts_at > $now) AS meetings,
         (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id = r.event_id
           WHERE r.user_id = $user AND e.cancelled_at IS NULL) AS signups`, { $user: user, $now: Date.now() });
-      const chat = get(`SELECT COUNT(*) AS messages, COUNT(DISTINCT day) AS chatDays, COALESCE(SUM(points), 0) AS chatXp
-        FROM chat_experience WHERE user_id = ?`, user);
+      const chat = get("SELECT messages, days AS chatDays, points AS chatXp FROM chat_experience_totals WHERE user_id = ?", user)
+        ?? { messages: 0, chatDays: 0, chatXp: 0 };
       const awards = get(`SELECT COUNT(*) AS grants, COALESCE(SUM(points), 0) AS grantXp
         FROM experience_grants WHERE user_id = ?`, user);
       const recentGrants = all("SELECT points, reason FROM experience_grants WHERE user_id = ? ORDER BY rowid DESC LIMIT 5", user);
       return { ...activity, ...chat, ...awards, recentGrants };
     },
     recordChatExperience({ chat, message, user, day, date, digest, points, dailyLimit, cooldown }) {
+      const now = Math.floor(Date.now() / 1000);
+      if (date < now - receiptLifetime || date > now + 60) return false;
       return transaction(() => {
         const stats = get(`SELECT COUNT(*) AS total, MAX(digest = ?) AS repeated FROM chat_experience
           WHERE user_id = ? AND chat_id = ? AND day = ?`, digest, user, chat, day);
         const last = get(`SELECT MAX(sent_at) AS time FROM chat_experience WHERE user_id = ? AND chat_id = ?`, user, chat);
         if (stats.total >= dailyLimit || stats.repeated || (last.time !== null && date - last.time < cooldown)) return false;
         join(user);
-        return run("INSERT OR IGNORE INTO chat_experience VALUES (?, ?, ?, ?, ?, ?, ?)",
+        const added = run("INSERT OR IGNORE INTO chat_experience VALUES (?, ?, ?, ?, ?, ?, ?)",
           chat, message, user, day, date, digest, points).changes > 0;
+        if (added) run(`INSERT INTO chat_experience_totals VALUES (?, 1, 1, ?, ?)
+          ON CONFLICT(user_id) DO UPDATE SET messages = messages + 1, points = points + excluded.points,
+            days = days + (excluded.last_day > last_day), last_day = MAX(last_day, excluded.last_day)`, user, points, day);
+        return added;
       });
+    },
+    pruneChatReceipts(now = Date.now()) {
+      const cutoff = Math.floor(now / 1000) - receiptLifetime;
+      return run("DELETE FROM chat_experience WHERE sent_at < ?", cutoff).changes;
     },
     grantExperience(chat, message, user, moderator, points, reason) {
       return transaction(() => {

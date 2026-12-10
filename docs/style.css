@@ -137,6 +137,25 @@ a:hover .arrow { transform: translateX(3px); }
 .panel { max-width: 660px; padding: clamp(18px, 4vw, 30px); }
 .panel h2 { margin: 0 0 10px; letter-spacing: -.025em; }
 .panel p { line-height: 1.6; }
+.home-poll { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px 24px; max-width: none; margin-top: 16px; }
+.home-poll h2, .poll-panel h2 { margin: 6px 0 0; }
+.home-poll > div { min-width: 0; }
+.poll-panel > p:first-child { margin-top: 0; }
+.poll-panel .poll-help { color: var(--muted); margin: 8px 0 14px; }
+.poll-options { display: grid; gap: 8px; }
+.poll-option { display: flex; justify-content: space-between; gap: 10px; align-items: center; min-height: 48px; text-align: left;
+  overflow-wrap: anywhere; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); background: #1d2b45; }
+.poll-option:hover, .poll-option[aria-pressed="true"] { border-color: #93aff4; background: var(--selection); }
+.poll-option[aria-pressed="true"] > :last-child { color: var(--accent); }
+.poll-option[aria-disabled], .poll-panel button:disabled { opacity: .7; cursor: wait; }
+.poll-results { margin-top: 22px; }
+.poll-results h3, .poll-results p { margin: 0 0 8px; }
+.poll-results p, .poll-error { color: var(--muted); }
+.poll-results ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.poll-results li > div { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; overflow-wrap: anywhere; }
+.poll-results li > div > :last-child { color: var(--accent); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.poll-results progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.poll-panel [data-poll-refresh] { margin-top: 14px; }
 .steps { display: grid; gap: 18px; margin: 0 0 24px; padding: 0; counter-reset: step; list-style: none; }
 .steps li { position: relative; padding-left: 43px; counter-increment: step; }
 .steps li::before { content: counter(step); position: absolute; top: 0; left: 0; background: var(--selection); color: var(--accent); border-radius: 10px; width: 31px; height: 31px; display: grid; place-items: center; font-weight: 750; }

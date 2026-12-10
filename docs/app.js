@@ -10,6 +10,11 @@ let remoteSaves = [];
 let remoteProfile;
 let syncBusy = false;
 let syncError = "";
+let remotePoll;
+let pollRead = false;
+let pollWrite = false;
+let pollVersion = 0;
+let pollError = "";
 
 function notify(message) {
   clearTimeout(noticeTimer);
@@ -59,6 +64,7 @@ function home() {
         </div>
       </aside>
     </div>
+    <div id="home-poll" data-poll-id="${remotePoll?.state === "active" ? remotePoll.id : ""}">${homePoll()}</div>
     <section class="route-section" aria-labelledby="route-heading">
       <div class="section-heading"><h2 id="route-heading">Куда пойдём?</h2><a class="text-link" href="#sections">Все разделы ${arrow}</a></div>
       <div class="route-grid">${routeCards()}</div>
@@ -166,6 +172,109 @@ function events() {
     </div>`);
 }
 
+function homePoll() {
+  if (remotePoll?.state !== "active") return "";
+  return `<section class="panel home-poll" aria-labelledby="home-poll-title">
+    <div><p class="eyebrow">Открытый опрос</p><h2 id="home-poll-title">${escapeText(remotePoll.title)}</h2></div>
+    <a class="button secondary" href="#polls">Открыть опрос ${arrow}</a>
+  </section>`;
+}
+
+function pollContent() {
+  if (connectionState === "chat") {
+    return '<p class="panel">Открой Mini App из Telegram, чтобы увидеть опросы и проголосовать.</p>';
+  }
+  const error = pollError || (!bookmarkClient && connectionState === "offline" ? syncError : "");
+  const refresh = `<button type="button" class="button secondary" data-poll-refresh${pollWrite ? " disabled" : ""}>Обновить</button>`;
+  const status = error ? `<p class="poll-error" role="status">${escapeText(error)}</p>` : "";
+  if (!remotePoll) {
+    const text = error ? "Не удалось загрузить опрос." : remotePoll === null
+      ? "Сейчас нет открытых опросов." : "Загружаем опросы…";
+    return `<div class="panel poll-panel">
+      <p>${text}</p>${status}
+      ${remotePoll === null || error ? refresh : ""}
+    </div>`;
+  }
+  const { title, state, choices, choice, votes } = remotePoll;
+  const active = state === "active";
+  const total = votes?.reduce((sum, count) => sum + count, 0) ?? 0;
+  return `<section class="panel poll-panel" aria-labelledby="poll-title"${pollWrite ? ' aria-busy="true"' : ""}>
+    <p class="eyebrow">${active ? "Открытый опрос" : "Опрос завершён"}</p>
+    <h2 id="poll-title" tabindex="-1">${escapeText(title)}</h2>
+    ${active ? `<p class="poll-help">${choice === null ? "Нажми на вариант, чтобы проголосовать." : "Ответ сохранён. Можно выбрать другой вариант."}</p>
+      <div class="poll-options" role="group" aria-label="Варианты ответа">
+        ${choices.map((answer, index) => `<button type="button" class="poll-option" data-poll-vote="${index}"
+          aria-pressed="${index === choice}"${pollWrite ? " disabled" : ""}>
+          <span>${escapeText(answer)}</span>${index === choice ? '<span aria-hidden="true">✓</span>' : ""}
+        </button>`).join("")}
+      </div>` : ""}
+    ${votes ? `<section class="poll-results" aria-labelledby="poll-results-title">
+      <h3 id="poll-results-title">Результаты</h3>
+      <p>Проголосовали: ${total}</p>
+      <ul>${choices.map((answer, index) => `<li>
+        <div><span>${escapeText(answer)}${!active && choice === index ? " · твой ответ" : ""}</span>
+          <span>${votes[index]} · ${total ? Math.round(votes[index] * 100 / total) : 0}%</span></div>
+        <progress value="${votes[index]}" max="${total || 1}" aria-hidden="true"></progress>
+      </li>`).join("")}</ul>
+    </section>` : ""}
+    ${status}${refresh}
+  </section>`;
+}
+
+function updatePollDisplay() {
+  const home = main.querySelector("#home-poll");
+  const activeId = remotePoll?.state === "active" ? String(remotePoll.id) : "";
+  if (home && home.dataset.pollId !== activeId) {
+    home.dataset.pollId = activeId;
+    home.innerHTML = homePoll();
+  }
+  const panel = main.querySelector("#poll-content");
+  if (!panel) return;
+  const content = pollContent();
+  if (panel.innerHTML === content) return;
+  const focus = panel.contains(document.activeElement) ? document.activeElement : null;
+  panel.innerHTML = content;
+  if (!focus) return;
+  const choice = focus.dataset.pollVote;
+  const replacement = choice === undefined ? panel.querySelector("[data-poll-refresh]") : panel.querySelector(`[data-poll-vote="${choice}"]`);
+  (replacement && !replacement.disabled ? replacement : panel.querySelector("#poll-title") ?? main).focus({ preventScroll: true });
+}
+
+async function syncPoll(choice) {
+  const voting = choice !== undefined;
+  if (!bookmarkClient || pollWrite || (!voting && pollRead)) return;
+  const chosenPoll = voting ? remotePoll : null;
+  if (voting && (chosenPoll?.state !== "active" || chosenPoll.choice === choice)) return;
+  const version = ++pollVersion;
+  if (voting) {
+    pollWrite = true;
+    for (const button of main.querySelectorAll("[data-poll-vote], [data-poll-refresh]")) button.setAttribute("aria-disabled", "true");
+  } else pollRead = true;
+  const previous = JSON.stringify(remotePoll);
+  const previousError = pollError;
+  try {
+    const { poll, closedWhileVoting } = await bookmarkClient.poll(chosenPoll?.id, choice);
+    if (version !== pollVersion) return;
+    remotePoll = poll;
+    pollError = "";
+    if (voting) {
+      notify(closedWhileVoting ? "Опрос завершился. Здесь его результаты." : "Ответ сохранён.");
+      if (!closedWhileVoting) void syncBookmarks();
+    }
+  } catch (error) {
+    if (version === pollVersion) pollError = error instanceof TypeError || error.name === "TimeoutError"
+      ? "Связь прервалась. Попробуй ещё раз." : error.message;
+  } finally {
+    if (voting) {
+      pollWrite = false;
+      for (const button of main.querySelectorAll("[data-poll-vote], [data-poll-refresh]")) button.removeAttribute("aria-disabled");
+    } else pollRead = false;
+    if (version === pollVersion && (voting || previous !== JSON.stringify(remotePoll) || previousError !== pollError)) {
+      updatePollDisplay();
+    }
+  }
+}
+
 function profile() {
   if (connectionState !== "online" || !remoteProfile) {
     return page("Мой профиль", connectionState === "connecting"
@@ -215,7 +324,7 @@ function profile() {
         </li>`).join("")}
       </ul>
       <div class="link-actions">
-        ${telegramButton("Опросы", "poll")}
+        <a class="button primary" href="#polls">Опросы ${arrow}</a>
         <a class="button secondary" href="#saved">Мои закладки ${arrow}</a>
       </div>
     </section>
@@ -286,6 +395,7 @@ function render(focus = false) {
     saved,
     question: questionPage,
     events,
+    polls: () => page("Опросы", "", `<div id="poll-content">${pollContent()}</div>`),
     profile,
     contact
   };
@@ -328,7 +438,10 @@ async function syncBookmarks(method = "GET", id) {
   if (syncBusy || connectionState === "chat") return;
   syncBusy = true;
   try {
-    bookmarkClient ??= await createBookmarkClient();
+    if (!bookmarkClient) {
+      bookmarkClient = await createBookmarkClient();
+      if (bookmarkClient) void syncPoll();
+    }
     if (bookmarkClient) {
       const [received, profile] = await Promise.all([
         bookmarkClient.bookmarks(method, id),
@@ -359,6 +472,7 @@ async function syncBookmarks(method = "GET", id) {
       }
     } else {
       updateStorageStatus();
+      if (!bookmarkClient) updatePollDisplay();
     }
   }
 }
@@ -387,6 +501,15 @@ main.addEventListener("click", async event => {
   const button = event.target.closest("button");
   if (!button) return;
   const { topic: chosenTopic, save } = button.dataset;
+  if (button.hasAttribute("data-poll-refresh")) {
+    if (bookmarkClient) await syncPoll();
+    else await syncBookmarks();
+    return;
+  }
+  if (button.hasAttribute("data-poll-vote")) {
+    await syncPoll(Number(button.dataset.pollVote));
+    return;
+  }
   if (chosenTopic !== undefined) {
     topic = chosenTopic;
     render();
@@ -415,11 +538,20 @@ document.querySelector(".skip").addEventListener("click", event => {
   main.focus();
 });
 document.querySelector("#footer-bot").href = botLink();
-window.addEventListener("hashchange", () => render(true));
+window.addEventListener("hashchange", () => {
+  render(true);
+  if (/^#(?:polls|home)$/.test(location.hash)) void syncPoll();
+});
 document.querySelector("#sync-retry").addEventListener("click", () => { void syncBookmarks(); });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && bookmarkClient) void syncBookmarks();
+  if (!document.hidden && bookmarkClient) {
+    void syncBookmarks();
+    void syncPoll();
+  }
 });
+setInterval(() => {
+  if (!document.hidden && location.hash === "#polls") void syncPoll();
+}, 25000);
 render();
 if (connectionState === "chat" && location.protocol === "https:" && /(?:^#|&)tgWebAppData=/.test(location.hash)) {
   void telegramApp().catch(() => {});

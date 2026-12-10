@@ -29,7 +29,7 @@ async function createBookmarkClient() {
 
   const authorization = `tma ${sdk.initData}`;
 
-  async function request(path, method = "GET") {
+  async function request(path, method = "GET", allowedStatus) {
     const response = await fetch(new URL(path, origin), {
       method,
       headers: { Authorization: authorization, ...(launchTicket && { "X-Fox-Launch": launchTicket }) },
@@ -40,7 +40,7 @@ async function createBookmarkClient() {
     });
     if (response.status === 401) throw new Error("Открой Лиса заново из чата Telegram.");
     if (response.status === 429) throw new Error("Слишком много запросов. Попробуй через минуту.");
-    if (!response.ok) throw new Error("Закладки Telegram сейчас недоступны.");
+    if (!response.ok && response.status !== allowedStatus) throw new Error("Лис сейчас недоступен. Попробуй ещё раз.");
     return response;
   }
 
@@ -64,6 +64,21 @@ async function createBookmarkClient() {
         [key, Number.isSafeInteger(profile[key]) && profile[key] >= 0 ? profile[key] : 0]
       ));
       return { ...profile, ...experience, recentGrants, identity };
+    },
+    async poll(id, choice) {
+      const path = "/api/v1/polls";
+      const voting = id !== undefined;
+      const response = voting ? await request(`${path}/${id}/vote/${choice}`, "PUT", 409) : await request(path);
+      const { poll } = await response.json();
+      if (poll !== null && (!Number.isSafeInteger(poll?.id) || poll.id < 1 || typeof poll.title !== "string" ||
+          !["active", "closed"].includes(poll.state) || !Array.isArray(poll.choices) ||
+          poll.choices.length < 2 || poll.choices.length > 6 || !poll.choices.every(choice => typeof choice === "string") ||
+          !(poll.choice === null || (Number.isInteger(poll.choice) && poll.choice >= 0 && poll.choice < poll.choices.length)) ||
+          !(poll.votes === null || (Array.isArray(poll.votes) && poll.votes.length === poll.choices.length &&
+            poll.votes.every(votes => Number.isSafeInteger(votes) && votes >= 0))))) {
+        throw new Error("Лис получил неожиданный ответ об опросе.");
+      }
+      return { poll, closedWhileVoting: response.status === 409 };
     },
     avatar() {
       photo ??= request("/api/v1/profile/photo").then(response =>

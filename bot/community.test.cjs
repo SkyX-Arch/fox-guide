@@ -121,7 +121,8 @@ test("команда открывает и закрывает опрос вру�
   await bot.press(90, `poll_open:${next.id}`);
   await bot.press(11, first[0].callback_data);
   assert.match(bot.last().params.text, /Опрос завершён/);
-  assert.equal(bot.store.pollResults(11, draft.id).choice, 1);
+  assert.equal(bot.store.pollResults(11, draft.id).choice, null);
+  assert.deepEqual(bot.store.pollResults(11, draft.id).counts.map(row => row.votes), [1, 1]);
   assert.equal(bot.store.pollResults(11, next.id).choice, null);
   await bot.dm(11, "/profile");
   assert.match(bot.last().params.text, /Опросов пройдено: 1/);
@@ -136,6 +137,7 @@ test("команда открывает и закрывает опрос вру�
 test("начисления из чата ограничены паузой, дневным лимитом и уникальными сообщениями", async t => {
   const bot = fixture(t, { ...config, xpDailyMessages: 2 });
   const start = Date.UTC(2026, 11, 10, 7) / 1000;
+  t.mock.method(Date, "now", () => (start + 86500) * 1000);
   const make = (text, offset, extra = {}) => {
     const update = bot.makeText(11, text);
     Object.assign(update.message, { date: start + offset }, extra);
@@ -160,6 +162,13 @@ test("начисления из чата ограничены паузой, дн
   assert.equal(profile.chatDays, 2);
   assert.equal(profile.chatXp, 6);
   assert.equal(communityProgress(profile).achievements.filter(item => item.earned).length, 1);
+  const later = (start + 4 * 86400) * 1000;
+  assert.equal(bot.store.pruneChatReceipts(later), 3);
+  assert.equal(bot.store.profile(11).chatXp, 6);
+  assert.equal(bot.store.profile(11).chatDays, 2);
+  Date.now.mock.mockImplementation(() => later);
+  await bot.send(first);
+  assert.equal(bot.store.profile(11).messages, 3);
 });
 
 test("команда /xp проверяет права и причину, а одна команда начисляет опыт только один раз", async t => {
@@ -185,13 +194,29 @@ test("команда /xp проверяет права и причину, а о�
   assert.equal(bot.store.profile(11).grants, 0);
 });
 
+test("участник может держать в очереди до трёх предложений", async t => {
+  const bot = fixture(t);
+  for (const text of ["Первая идея", "Вторая идея", "Третья идея", "Четвёртая идея"]) {
+    await bot.press(11, "suggest_begin");
+    await bot.dm(11, text);
+  }
+  assert.match(bot.last().params.text, /три предложения на рассмотрении/);
+  const pending = bot.store.pendingSuggestions(0, 10);
+  assert.equal(pending.length, 3);
+  bot.store.reviewSuggestion(pending[0].id);
+  await bot.press(11, "suggest_begin");
+  await bot.dm(11, "Следующая идея");
+  assert.equal(bot.store.pendingSuggestions(0, 10).length, 3);
+});
+
 test("синхронизация выдаёт и отзывает доступ команды по независимым источникам", async t => {
-  const options = { ...config, adminChannel: "@test_channel" };
+  const options = { ...config, adminChannel: -1002000 };
   const bot = fixture(t, options);
   let now = 0;
   let allowChat = true;
   let allowChannel = true;
   const api = async (method, { chat_id: source }) => {
+    if (method === "getChatMember") return { status: (source === chat ? allowChat : allowChannel) ? "administrator" : "member" };
     assert.equal(method, "getChatAdministrators");
     if (source === chat) return allowChat ? [{ status: "creator", user: { id: 90 } }] : [];
     if (!allowChannel) throw new Error();
@@ -207,6 +232,9 @@ test("синхронизация выдаёт и отзывает доступ �
   await bot.send(panel(11), team);
   assert.match(bot.last().params.text, /Панель команды/);
   assert.equal(team.has(12), false);
+  team.observe({ chat_member: { chat: { id: options.adminChannel }, old_chat_member: { status: "administrator" },
+    new_chat_member: { status: "member", user: { id: 11 } } } });
+  assert.equal(team.has(11), false);
   allowChannel = false;
   now += 60000;
   await team.refresh();
@@ -218,6 +246,11 @@ test("синхронизация выдаёт и отзывает доступ �
   assert.equal(team.has(90), false);
   await bot.send(panel(99), team);
   assert.match(bot.last().params.text, /Панель команды/);
+
+  const unpinned = teamDirectory(async () => { throw new Error("Unpinned username should never be queried"); },
+    { ...options, syncChatAdmins: false, adminChannel: "@test_channel" }, log);
+  await unpinned.refresh();
+  assert.equal(unpinned.has(11), false);
 });
 
 test("настройки санкций применяют срок и порог, требуют причину и отключают команды", async t => {

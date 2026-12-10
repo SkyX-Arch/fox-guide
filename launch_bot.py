@@ -29,7 +29,7 @@ PAGES = {
     },
     "Сообщество": {
         "TELEGRAM_MOD_CHAT_ID": ("ID группы · команда /chatid", ""),
-        "TELEGRAM_ADMIN_CHANNEL": ("Канал · @username или ID", ""),
+        "TELEGRAM_ADMIN_CHANNEL": ("Канал для синхронизации", ""),
         "TELEGRAM_SYNC_CHAT_ADMINS": ("Включать админов группы в команду", "on"),
         "TELEGRAM_ADMIN_IDS": ("Постоянные ID команды · через запятую", ""),
         "TELEGRAM_RULES_URL": ("HTTPS-ссылка на правила", ""),
@@ -79,6 +79,9 @@ async function preview() {
     try { return { label, users: (await telegramAdmins(api, chat)).map(member => member.user) }; }
     catch { return { label, error: "Список недоступен. Проверьте права бота и ID." }; }
   }));
+  if (typeof config.adminChannel === "string") {
+    results.push({ label: "Канал", error: "Выберите канал из списка, чтобы сохранить его постоянный ID." });
+  }
   console.log(JSON.stringify({ results, permanent: [...config.adminIds] }));
 }
 preview().catch(error => { console.error(error.message); process.exitCode = 1; });"""

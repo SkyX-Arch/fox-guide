@@ -125,10 +125,57 @@ test("Mini App и команда /saved используют общие закл
   assert.deepEqual(request(handler, "DELETE", `${route}/${article}`, user(11)).body, { saves: [] });
 });
 
+test("Mini App и Telegram делят голоса, после закрытия доступны только общие итоги", async t => {
+  const store = openStore(":memory:");
+  t.after(() => store.close());
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const signedConfig = { ...config, publicProxy: { ip: "192.0.2.1", launchKey: privateKey } };
+  const handler = miniAppHandler(signedConfig, store);
+  const headers = id => ({ origin, authorization: `tma ${initData(id)}`,
+    "x-fox-launch": new URLSearchParams(new URL(launchUrl(signedConfig, id)).hash.slice(1)).get("foxEndpoint") });
+  const url = "/api/v1/polls";
+  assert.equal(request(handler, "GET", url, { origin }).code, 401);
+  assert.deepEqual(request(handler, "GET", url, headers(11)).body, { poll: null });
+  store.savePollDraft(99, 1, "<Проверка>", ["Один", "Два"]);
+  const { id } = store.pollDraft(99);
+  const vote = (user, choice, credentials = headers(user)) => request(handler, "PUT", `${url}/${id}/vote/${choice}`, credentials);
+  assert.equal(vote(11, 0).code, 404);
+  assert.ok(store.openPoll(99, id));
+  assert.equal(vote(11, 0, { ...headers(12), authorization: headers(11).authorization }).code, 401);
+  assert.equal(vote(11, 5).code, 422);
+  assert.equal(store.profile(11).polls, 0);
+  const before = request(handler, "GET", url, headers(11)).body.poll;
+  assert.equal(before.title, "<Проверка>");
+  assert.equal(before.votes, null);
+  const result = vote(11, 0);
+  assert.equal(result.code, 200);
+  assert.equal(result.body.poll.choice, 0);
+  assert.deepEqual(result.body.poll.votes, [1, 0]);
+  assert.equal(request(handler, "GET", url, headers(12)).body.poll.votes, null);
+  const message = { date: 1, message_id: 12, chat: { id: 11, type: "private" } };
+  await handleUpdate({ callback_query: { id: "cta", data: `vote:${id}:1`, from: { id: 11 }, message } },
+    async () => {}, signedConfig, store, "FoxBot");
+  assert.deepEqual(request(handler, "GET", url, headers(11)).body.poll.votes, [0, 1]);
+  assert.equal(vote(11, 0).body.poll.choice, 0);
+  assert.equal(store.profile(11).polls, 1);
+  assert.ok(store.closePoll(id));
+  const ended = vote(11, 1);
+  assert.equal(ended.code, 409);
+  assert.equal(ended.body.poll.choice, null);
+  assert.deepEqual(ended.body.poll.votes, [1, 0]);
+  assert.equal(store.profile(11).polls, 1);
+  store.deleteUser(11);
+  assert.equal(store.profile(11).polls, 0);
+  assert.deepEqual(request(handler, "GET", url, headers(12)).body.poll.votes, [1, 0]);
+});
+
 test("API проверяет origin, подпись, срок сессии и идентификатор материала", t => {
   const store = openStore(":memory:");
   t.after(() => store.close());
   const handler = miniAppHandler(config, store);
+  const articleLookup = t.mock.method(store, "isPublishedArticle");
+  assert.equal(request(handler, "PUT", `${route}/unlisted-article`, { origin }).code, 401);
+  assert.equal(articleLookup.mock.callCount(), 0);
   const health = request(handler, "GET", "/healthz", {});
   assert.equal(health.code, 200);
   assert.deepEqual(health.body, { ok: true });

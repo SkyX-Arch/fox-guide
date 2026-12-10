@@ -10,11 +10,17 @@ for (const [rule, attr] of [["link_open", "href"], ["image", "src"]]) {
     const token = tokens[index];
     const value = token.attrGet(attr);
     if (value && !value.startsWith("#")) {
-      const url = new URL(value, env.source);
-      if (rule === "image" && url.origin !== env.source.origin) {
+      let url;
+      try { url = new URL(value, env.source); } catch { /* Leave malformed destinations inactive. */ }
+      if (rule === "image" && url?.origin !== env.source.origin) {
         return articleMarkdown.utils.escapeHtml(token.content);
       }
-      token.attrSet(attr, url.href);
+      if (url && ["https:", "http:", "mailto:", "tel:"].includes(url.protocol)) {
+        token.attrSet(attr, url.href);
+        if (rule === "link_open" && url.origin !== env.source.origin) token.attrSet("rel", "noopener noreferrer");
+      } else {
+        token.attrs.splice(token.attrIndex(attr), 1);
+      }
     }
     return render(tokens, index, options, env, renderer);
   };

@@ -340,7 +340,7 @@ function showPage(name, context) {
       store.cancelDraft(user);
       return screen("Ввод отменён.", [[button("Мои предложения", "suggestions")], back()]);
     case "privacy":
-      return screen("В профиле хранятся твой Telegram ID, прогресс, история начислений, голоса, закладки, записи на встречи и предложения. Их можно удалить. Решения модераторов хранятся отдельно в журнале группы.", [
+      return screen("В профиле хранятся твой Telegram ID, прогресс, история начислений, закладки, записи на встречи и предложения. После закрытия опроса сохраняются общие итоги и число участий. Данные профиля можно удалить. Решения модераторов хранятся отдельно.", [
         [button("Удалить мои данные", "privacy_confirm")], back()
       ]);
     case "privacy_confirm":
@@ -402,6 +402,7 @@ function consumeText(message, updateId, context) {
   if (draft === "suggestion") {
     if (text.length > 1000) return screen("Предложение слишком длинное. Сократи его до 1000 символов или отправь /cancel.", [back("draft_cancel", "Отмена")]);
     const id = store.createSuggestion(user, message.message_id, text);
+    if (!id) return screen("У тебя уже три предложения на рассмотрении. Дождись ответа команды.", [back("suggestions", "Мои предложения")]);
     return showPage(`suggestion:${id}`, context);
   }
   if (draft === "event" && admin) {

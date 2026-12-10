@@ -132,12 +132,18 @@ async function runBot(api, config, store, signal, log = console) {
   let username;
   let registered = false;
   let delay = 1000;
+  let nextPrune = 0;
   const allowedUpdates = ["message", "callback_query", "my_chat_member", "channel_post"];
   const team = teamDirectory(api, config, log);
   const observeChat = observeManagedChats(api, config, store);
   if (config.modChatId) allowedUpdates.push("chat_join_request");
+  if ((config.modChatId && config.syncChatAdmins) || config.adminChannel) allowedUpdates.push("chat_member");
   while (!signal.aborted) {
     try {
+      if (Date.now() >= nextPrune) {
+        store.pruneChatReceipts();
+        nextPrune = Date.now() + 3600000;
+      }
       if (!username) {
         const bot = await api("getMe");
         username = bot.username;
@@ -154,6 +160,7 @@ async function runBot(api, config, store, signal, log = console) {
       for (const update of updates) {
         if (signal.aborted) break;
         try {
+          team.observe(update);
           await observeChat(update.message?.chat ?? update.channel_post?.chat);
           await handleUpdate(update, api, config, store, username, team);
         } catch (error) {

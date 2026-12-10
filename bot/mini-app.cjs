@@ -7,11 +7,13 @@ const { materials } = require("../docs/content.js");
 const { validLaunch } = require("./public-proxy.cjs");
 const { telegramProfilePhoto } = require("./profile-photo.cjs");
 const { botId } = require("./discovery.cjs");
+const { pollSnapshot } = require("./engagement.cjs");
 
 const articleIds = new Set(materials.map(item => item.id));
 const path = "/api/v1/bookmarks";
 const profilePath = "/api/v1/profile";
 const photoPath = "/api/v1/profile/photo";
+const pollsPath = "/api/v1/polls";
 const sessionLifetime = 3600;
 
 function requestLimit(max, maxClients) {
@@ -68,11 +70,11 @@ function profileIdentity(user) {
 function miniAppHandler(config, store, telegramApi) {
   const origin = new URL(config.webAppUrl).origin;
   const secret = createHmac("sha256", "WebAppData").update(config.token).digest();
-  const knownArticle = id => typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,47}$/.test(id) &&
-    (articleIds.has(id) || store.isPublishedArticle(botId(config), id));
+  const knownArticle = id => articleIds.has(id) || store.isPublishedArticle(botId(config), id);
   const publicKey = config.publicProxy && createPublicKey(config.publicProxy.launchKey);
   const allowClient = requestLimit(120, 4096);
   const allowUser = requestLimit(60, 4096);
+  const photoDownloads = new Set();
 
   return (request, response) => {
     if (request.url === "/healthz" && ["GET", "HEAD"].includes(request.method)) {
@@ -104,8 +106,10 @@ function miniAppHandler(config, store, telegramApi) {
     if (request.headers.origin !== origin) return send(403, { error: "origin" });
     const url = request.url;
     const article = url.startsWith(`${path}/`) ? url.slice(path.length + 1) : undefined;
-    const list = url === path || url === profilePath || url === photoPath;
-    if (!list && !knownArticle(article)) return send(404, { error: "not_found" });
+    const vote = url.match(/^\/api\/v1\/polls\/([1-9]\d{0,15})\/vote\/([0-5])$/);
+    const articleRoute = typeof article === "string" && /^[a-z0-9][a-z0-9-]{0,47}$/.test(article);
+    const list = url === path || url === profilePath || url === photoPath || url === pollsPath;
+    if (!list && !vote && !articleRoute) return send(404, { error: "not_found" });
     const clientIp = request.headers["x-fox-client-ip"];
     if (publicKey && !allowClient(typeof clientIp === "string" && isIP(clientIp) ? clientIp : request.socket?.remoteAddress)) {
       return send(429, { error: "rate_limit" });
@@ -113,9 +117,9 @@ function miniAppHandler(config, store, telegramApi) {
     if (request.method === "OPTIONS") return send(204);
 
     const read = list && request.method === "GET";
-    const add = article && request.method === "PUT";
-    const remove = article && request.method === "DELETE";
-    if (!read && !add && !remove) return send(405, { error: "method" });
+    const add = articleRoute && request.method === "PUT";
+    const remove = articleRoute && request.method === "DELETE";
+    if (!read && !add && !remove && !(vote && request.method === "PUT")) return send(405, { error: "method" });
     if (request.headers["transfer-encoding"] || Number(request.headers["content-length"] ?? 0) !== 0) {
       return send(400, { error: "unexpected_body" });
     }
@@ -126,16 +130,37 @@ function miniAppHandler(config, store, telegramApi) {
     if (publicKey && !validLaunch(request.headers["x-fox-launch"], user, config.publicProxy.ip, publicKey)) {
       return send(401, { error: "telegram_session" });
     }
-    if (publicKey && !allowUser(user)) return send(429, { error: "rate_limit" });
+    if (!allowUser(user)) return send(429, { error: "rate_limit" });
     if (url === photoPath) {
       if (!telegramApi) return send(204);
+      if (photoDownloads.has(user) || photoDownloads.size >= 8) return send(429, { error: "rate_limit" });
+      photoDownloads.add(user);
       const signal = AbortSignal.timeout(6000);
       return telegramProfilePhoto(user, (method, params) => telegramApi(method, params, signal), config.token, signal)
         .then(({ status, body }) => send(status, body, "image/jpeg"),
-          error => send([400, 403].includes(error.code) ? 204 : 502));
+          error => send([400, 403].includes(error.code) ? 204 : 502))
+        .finally(() => photoDownloads.delete(user));
     }
     try {
+      if (articleRoute && !knownArticle(article)) return send(404, { error: "not_found" });
       if (url === profilePath) return send(200, { profile: store.profile(user), identity: profileIdentity(account) });
+      if (url === pollsPath) {
+        const last = store.currentPoll() ?? store.latestClosedPoll();
+        const poll = last && store.publishedPoll(last.id);
+        return send(200, { poll: pollSnapshot(store, user, poll) });
+      }
+      if (vote) {
+        const id = Number(vote[1]);
+        const choice = Number(vote[2]);
+        const poll = Number.isSafeInteger(id) && store.publishedPoll(id);
+        if (!poll) return send(404, { error: "not_found" });
+        if (!store.voteInPoll(user, id, choice)) {
+          const current = store.publishedPoll(id);
+          if (current?.state === "closed") return send(409, { poll: pollSnapshot(store, user, current) });
+          return send(422, { error: "choice" });
+        }
+        return send(200, { poll: pollSnapshot(store, user, store.publishedPoll(id)) });
+      }
       if (add) store.join(user);
       if (add || remove) store.saveArticle(user, article, Boolean(add));
       return send(200, { saves: store.bookmarks(user).filter(knownArticle) });

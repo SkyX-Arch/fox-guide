@@ -13,10 +13,21 @@ function pollStats(store, user, poll) {
   const { counts, choice } = store.pollResults(user, poll.id);
   const choices = JSON.parse(poll.choices);
   const tally = new Map(counts.map(row => [row.choice, row.votes]));
-  const total = counts.reduce((sum, row) => sum + row.votes, 0);
-  const summary = [...choices.map((answer, id) => `${answer} — ${tally.get(id) ?? 0}`),
-    "", `Участников: ${total}.`].join("\n");
-  return { choice, choices, summary };
+  return { choice, choices, votes: choices.map((_, id) => tally.get(id) ?? 0) };
+}
+
+function formatPollResults({ choices, votes }) {
+  const total = votes.reduce((sum, votes) => sum + votes, 0);
+  return [...choices.map((answer, id) => `${answer} — ${votes[id]}`), "", `Участников: ${total}.`].join("\n");
+}
+
+function pollSnapshot(store, user, poll) {
+  if (!poll) return null;
+  const { choice, choices, votes } = pollStats(store, user, poll);
+  return {
+    id: poll.id, title: poll.title, state: poll.state, choice, choices,
+    votes: choice === null && poll.state === "active" ? null : votes
+  };
 }
 
 function pollPage({ store, user }, id, choice, notice = "") {
@@ -35,8 +46,8 @@ function pollPage({ store, user }, id, choice, notice = "") {
     notice = poll.state === "closed" ? "" : "Этот вариант недоступен.\n\n";
   }
   const voting = poll.state === "active";
-  const results = pollStats(store, user, poll);
-  const summary = voting && results.choice === null ? "Выбери вариант. Ответ можно изменить до закрытия опроса." : results.summary;
+  const results = pollSnapshot(store, user, poll);
+  const summary = results.votes ? formatPollResults(results) : "Выбери вариант. Ответ можно изменить до закрытия опроса.";
   return {
     text: `${notice}${voting ? "Опрос" : "Опрос завершён"}\n\n${poll.title}\n\n${summary}`,
     rows: [
@@ -93,7 +104,7 @@ function managePoll(context, action, id) {
   const draft = store.pollDraft(user);
   const rows = [];
   const texts = ["Управление опросами", notice, current
-    ? `Открыт опрос «${current.title}»\n${pollStats(store, user, current).summary}`
+    ? `Открыт опрос «${current.title}»\n${formatPollResults(pollStats(store, user, current))}`
     : "Сейчас нет открытых опросов."].filter(Boolean);
   if (current) {
     rows.push([button("Закрыть опрос", `poll_confirm_close:${current.id}`)]);
@@ -126,4 +137,4 @@ function scoreMessage(message, config, store) {
   });
 }
 
-module.exports = { editPoll, managePoll, pollLink, pollPage, setPoll, scoreMessage };
+module.exports = { editPoll, managePoll, pollLink, pollPage, pollSnapshot, setPoll, scoreMessage };
