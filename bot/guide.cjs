@@ -1,9 +1,10 @@
 "use strict";
 
-const { sections, topics, materials, today } = require("../docs/content.js");
+const { mascotName, sections, topics, materials, today } = require("../docs/content.js");
 const { communityProgress } = require("../docs/progression.js");
 const { editPoll, managePoll, pollPage, setPoll } = require("./engagement.cjs");
 const { launchUrl } = require("./public-proxy.cjs");
+const { mascotKey } = require("./mascot.cjs");
 const { availableArticles } = require("./editorial.cjs");
 
 const menu = [
@@ -197,12 +198,12 @@ function showPage(name, context) {
         [button("Встречи", "events"), button("Мои записи", "my_events")],
         [button("Разделы", "sections"), button("Предложение команде", "suggestions")]
       ];
-      if (config.webAppUrl) rows.push([{ text: "Открыть Лиса", web_app: { url: launchUrl(config, user) } }]);
+      if (config.webAppUrl) rows.push([{ text: "Открыть мини-приложение", web_app: { url: launchUrl(config, user) } }]);
       if (admin) rows.push([button("Панель команды", "admin")]);
-      return screen("🦊 Привет! Я Лис-проводник «В своей шкуре». Чем займёмся?", rows);
+      return screen(`🦊 Привет! Я ${mascotName}, маскот сообщества «В своей шкуре». Рад, что ты здесь. Чем займёмся?`, rows);
     }
     case "help":
-      return screen(`Команды Лиса\n\n${(config.commandMenu ?? botCommands).map(({ command, description }) =>
+      return screen(`Команды Инея\n\n${(config.commandMenu ?? botCommands).map(({ command, description }) =>
         `/${command} — ${description}`).join("\n") || "Открой /start, чтобы перейти в главное меню."}`);
     case "id":
       return screen(`Твой Telegram ID: ${user}`);
@@ -335,12 +336,12 @@ function showPage(name, context) {
     case "suggest_begin":
       store.join(user);
       store.startDraft(user, "suggestion");
-      return screen("Напиши предложение одним текстовым сообщением, до 1000 символов. Команда увидит его в панели Лиса. Для отмены отправь /cancel.", [back("draft_cancel", "Отмена")]);
+      return screen("Напиши предложение одним текстовым сообщением, до 1000 символов. Команда увидит его в панели Инея. Для отмены отправь /cancel.", [back("draft_cancel", "Отмена")]);
     case "draft_cancel":
       store.cancelDraft(user);
       return screen("Ввод отменён.", [[button("Мои предложения", "suggestions")], back()]);
     case "privacy":
-      return screen("В профиле хранятся твой Telegram ID, прогресс, история начислений, закладки, записи на встречи и предложения. После закрытия опроса сохраняются общие итоги и число участий. Данные профиля можно удалить. Решения модераторов хранятся отдельно.", [
+      return screen("В профиле хранятся твой Telegram ID, прогресс, история начислений, закладки, записи на встречи и предложения. Для настроения Инея хранится счётчик реплик за текущий день. После закрытия опроса сохраняются общие итоги и число участий. Данные профиля можно удалить. Решения модераторов хранятся отдельно.", [
         [button("Удалить мои данные", "privacy_confirm")], back()
       ]);
     case "privacy_confirm":
@@ -348,7 +349,7 @@ function showPage(name, context) {
         [button("Подтвердить удаление", "privacy_delete")], back("privacy", "← Отмена")
       ]);
     case "privacy_delete":
-      store.deleteUser(user);
+      store.deleteUser(user, mascotKey(config, user));
       return screen("Данные профиля удалены.");
     case "admin":
       return screen("Панель команды", [

@@ -105,7 +105,8 @@ try {
   console.error(error.message);
   process.exitCode = 1;
 }"""
-READY = re.compile(r"^Лис запущен\. Открой @([A-Za-z0-9_]+) в Telegram")
+READY_PREFIX = r"^(?:Лис|Иней) запущен\."
+READY = re.compile(READY_PREFIX + r" Открой @([A-Za-z0-9_]+) в Telegram")
 ALREADY_RUNNING = "Лис уже запущен."
 
 
@@ -204,7 +205,7 @@ class UserService:
                    "--output=json", "--no-pager"]
         entries = self.journal_entries(self.run([*command, "-n", "50"]).stdout)
         if include_ready and not any(READY.match(line) for _, line in entries):
-            entries = self.journal_entries(self.run([*command, "--grep=^Лис запущен\\.", "-n", "1"]).stdout) + entries
+            entries = self.journal_entries(self.run([*command, f"--grep={READY_PREFIX}", "-n", "1"]).stdout) + entries
         return entries
 
     @staticmethod
@@ -271,7 +272,7 @@ class Launcher:
         self.chat_choices = {name: {} for name in CHAT_FIELDS}
         self.catalogue_loaded = False
 
-        self.window.title("Лис-проводник")
+        self.window.title("Иней · В своей шкуре")
         self.window.geometry("850x760")
         self.window.minsize(750, 675)
 
@@ -281,7 +282,7 @@ class Launcher:
         content.rowconfigure(2, weight=2)
         content.rowconfigure(4, weight=1)
 
-        ttk.Label(content, text="Лис-проводник", font=("TkDefaultFont", 20, "bold")).grid(
+        ttk.Label(content, text="Иней · В своей шкуре", font=("TkDefaultFont", 20, "bold")).grid(
             row=0, column=0, columnspan=2, sticky="w"
         )
         self.status = tk.StringVar(value="Остановлен")

@@ -10,6 +10,8 @@ const { miniAppHandler } = require("./mini-app.cjs");
 const { openStore } = require("./store.cjs");
 const { handleUpdate, readConfig } = require("./bot.cjs");
 const { launchUrl } = require("./public-proxy.cjs");
+const { mascotKey } = require("./mascot.cjs");
+const { communityDay } = require("../docs/content.js");
 
 const config = readConfig({
   TELEGRAM_BOT_TOKEN: "123:test",
@@ -45,6 +47,7 @@ test("профиль показывает только подтверждённ�
   const store = openStore(":memory:");
   t.after(() => store.close());
   const handler = miniAppHandler(config, store);
+  store.recordMascotActivity(mascotKey(config, 11), communityDay(new Date(), config.timeZone), 100);
   const getProfile = account => request(handler, "GET", "/api/v1/profile", {
     origin, authorization: `tma ${initData(11, undefined, account)}`
   });
@@ -53,6 +56,10 @@ test("профиль показывает только подтверждённ�
     first_name: "  Алиса  ", last_name: "Лесная", username: "alice_fox", photo_url: avatarUrl, language_code: "ru"
   }).body.identity, { displayName: "Алиса Лесная", username: "alice_fox", avatarUrl });
   assert.deepEqual(getProfile({}).body.identity, { displayName: "Тест", username: "", avatarUrl: "" });
+  assert.deepEqual(getProfile({}).body.mascot, { messages: 1 });
+  assert.deepEqual(request(handler, "GET", "/api/v1/profile", {
+    origin, authorization: `tma ${initData(12)}`
+  }).body.mascot, { messages: 0 });
   for (const avatar of ["https://t.me.fake.test/i/userpic/320/sample.jpg", "https://t.me/joinchat/test", "http://t.me/i/userpic/320/sample.jpg"]) {
     assert.equal(getProfile({ photo_url: avatar }).body.identity.avatarUrl, "");
   }

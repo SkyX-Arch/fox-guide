@@ -59,9 +59,9 @@ async function createBookmarkClient() {
       cache: "no-store",
       signal: AbortSignal.timeout(8000)
     });
-    if (response.status === 401) throw new Error("Открой Лиса заново из чата Telegram.");
+    if (response.status === 401) throw new Error("Открой Инея заново из чата Telegram.");
     if (response.status === 429) throw new Error("Слишком много запросов. Попробуй через минуту.");
-    if (!response.ok && response.status !== allowedStatus) throw new Error("Лис сейчас недоступен. Попробуй ещё раз.");
+    if (!response.ok && response.status !== allowedStatus) throw new Error("Иней сейчас недоступен. Попробуй ещё раз.");
     return response;
   }
 
@@ -70,11 +70,11 @@ async function createBookmarkClient() {
     async bookmarks(method = "GET", id) {
       const path = `/api/v1/bookmarks${id ? `/${encodeURIComponent(id)}` : ""}`;
       const result = await (await request(path, method)).json();
-      if (!Array.isArray(result?.saves)) throw new Error("Лис получил неожиданный ответ от API.");
+      if (!Array.isArray(result?.saves)) throw new Error("Иней получил неожиданный ответ от API.");
       return result.saves;
     },
     async profile() {
-      const { profile, identity } = await (await request("/api/v1/profile")).json();
+      const { profile, identity, mascot } = await (await request("/api/v1/profile")).json();
       if (!profile || !["steps", "polls", "meetings", "bookmarks"].every(key => Number.isSafeInteger(profile[key]) && profile[key] >= 0)) {
         throw new Error("Статистика профиля недоступна.");
       }
@@ -84,7 +84,9 @@ async function createBookmarkClient() {
       const experience = Object.fromEntries(["signups", "messages", "chatDays", "chatXp", "grants", "grantXp"].map(key =>
         [key, Number.isSafeInteger(profile[key]) && profile[key] >= 0 ? profile[key] : 0]
       ));
-      return { ...profile, ...experience, recentGrants, identity };
+      const mascotMessages = Number.isInteger(mascot?.messages) && mascot.messages >= 0 && mascot.messages <= 8
+        ? mascot.messages : undefined;
+      return { ...profile, ...experience, recentGrants, identity, mascotMessages };
     },
     async poll(id, choice) {
       const path = "/api/v1/polls";
@@ -97,7 +99,7 @@ async function createBookmarkClient() {
           !(poll.choice === null || (Number.isInteger(poll.choice) && poll.choice >= 0 && poll.choice < poll.choices.length)) ||
           !(poll.votes === null || (Array.isArray(poll.votes) && poll.votes.length === poll.choices.length &&
             poll.votes.every(votes => Number.isSafeInteger(votes) && votes >= 0))))) {
-        throw new Error("Лис получил неожиданный ответ об опросе.");
+        throw new Error("Иней получил неожиданный ответ об опросе.");
       }
       return { poll, closedWhileVoting: response.status === 409 };
     },
@@ -130,7 +132,7 @@ async function signedApiOrigin(initData) {
     if (origin.hostname !== ip) throw new Error();
     return origin;
   } catch {
-    throw new Error("Ссылка на API недействительна или устарела. Открой Лиса заново из Telegram.");
+    throw new Error("Ссылка на API недействительна или устарела. Открой Инея заново из Telegram.");
   }
 }
 

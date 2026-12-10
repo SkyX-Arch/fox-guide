@@ -9,6 +9,7 @@ const { teamDirectory } = require("./team.cjs");
 const { communityProgress } = require("../docs/progression.js");
 const { validLaunch } = require("./public-proxy.cjs");
 const { registerTopicCommands } = require("./topic-commands.cjs");
+const { mascotKey, observeMascotMessage } = require("./mascot.cjs");
 
 const chat = -10012345;
 const config = readConfig({
@@ -292,6 +293,32 @@ test("начисления из чата ограничены паузой, дн
   Date.now.mock.mockImplementation(() => later);
   await bot.send(first);
   assert.equal(bot.store.profile(11).messages, 3);
+});
+
+test("Иней учитывает дневные реплики из разных групп, ограничивает частоту и сбрасывает настроение", t => {
+  const bot = fixture(t);
+  const date = Date.parse("2026-12-10T12:00:00+05:00") / 1000;
+  const key = mascotKey(config, 11);
+  const count = day => bot.store.mascotActivity(key, day);
+  const observe = (offset, changes = {}) => observeMascotMessage({
+    chat: { id: -555, type: "supergroup" }, from: { id: 11 },
+    text: "Давайте обсудим нашу следующую встречу", date: date + offset, ...changes
+  }, config, bot.store, new Date((date + offset) * 1000));
+  observe(0);
+  observe(30);
+  observe(90, { text: "/profile" });
+  observe(91, { chat: { id: 11, type: "private" } });
+  observe(92, { from: { id: 11, is_bot: true } });
+  observe(93, { forward_origin: { type: "user" } });
+  assert.equal(count("2026-12-10"), 1);
+  for (let i = 1; i < 10; i++) observe(i * 90, { chat: { id: -666, type: "group" } });
+  assert.equal(count("2026-12-10"), 8);
+  assert.equal(count("2026-12-11"), 0);
+  observe(86400);
+  assert.equal(count("2026-12-10"), 0);
+  assert.equal(count("2026-12-11"), 1);
+  bot.store.deleteUser(11, key);
+  assert.equal(count("2026-12-11"), 0);
 });
 
 test("команда /xp проверяет права и причину, а одна команда начисляет опыт только один раз", async t => {

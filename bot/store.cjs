@@ -10,7 +10,7 @@ function openStore(filename) {
   try {
     db.exec("PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; BEGIN IMMEDIATE;");
     const { user_version: version } = db.prepare("PRAGMA user_version").get();
-    if (version > 7) throw new Error("База создана более новой версией Лиса.");
+    if (version > 8) throw new Error("База создана более новой версией Лиса.");
     if (!version) db.exec(`
       CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY,
@@ -253,6 +253,16 @@ function openStore(filename) {
       CREATE INDEX report_receipts_expiry ON report_receipts(created_at);
       PRAGMA user_version = 7;
     `);
+    if (version < 8) db.exec(`
+      CREATE TABLE mascot_activity (
+        actor TEXT PRIMARY KEY,
+        day TEXT NOT NULL,
+        messages INTEGER NOT NULL,
+        last_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX mascot_activity_day ON mascot_activity(day);
+      PRAGMA user_version = 8;
+    `);
     db.exec("COMMIT;");
   } catch (error) {
     db.close();
@@ -295,9 +305,10 @@ function openStore(filename) {
   return {
     close: () => db.close(),
     join,
-    deleteUser(user) {
+    deleteUser(user, activityKey) {
       transaction(() => {
         run("DELETE FROM users WHERE id = ?", user);
+        if (activityKey) run("DELETE FROM mascot_activity WHERE actor = ?", activityKey);
         run("DELETE FROM article_drafts WHERE author_id = ?", user);
         run("DELETE FROM community_polls WHERE creator_id = ? AND state IN ('draft', 'discarded')", user);
       });
@@ -527,6 +538,22 @@ function openStore(filename) {
     pruneChatReceipts(now = Date.now()) {
       const cutoff = Math.floor(now / 1000) - receiptLifetime;
       return run("DELETE FROM chat_experience WHERE sent_at < ?", cutoff).changes;
+    },
+    recordMascotActivity(actor, day, date) {
+      run(`INSERT INTO mascot_activity (actor, day, messages, last_at)
+        SELECT ?, ?, 1, ? WHERE EXISTS (SELECT 1 FROM mascot_activity WHERE actor = ?)
+          OR (SELECT COUNT(*) FROM mascot_activity WHERE day = ?) < 10000
+        ON CONFLICT(actor) DO UPDATE SET day = excluded.day, last_at = excluded.last_at,
+          messages = CASE WHEN excluded.day > mascot_activity.day THEN 1 ELSE mascot_activity.messages + 1 END
+        WHERE excluded.day > mascot_activity.day OR (
+          excluded.day = mascot_activity.day AND mascot_activity.messages < 8 AND excluded.last_at >= mascot_activity.last_at + 90
+        )`, actor, day, date, actor, day);
+    },
+    mascotActivity(actor, day) {
+      return get("SELECT messages FROM mascot_activity WHERE actor = ? AND day = ?", actor, day)?.messages ?? 0;
+    },
+    pruneMascotActivity(day) {
+      run("DELETE FROM mascot_activity WHERE day < ?", day);
     },
     grantExperience(chat, message, user, moderator, points, reason) {
       return transaction(() => {

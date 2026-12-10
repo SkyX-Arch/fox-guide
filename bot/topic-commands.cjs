@@ -11,7 +11,7 @@ const screens = new Map([
 ]);
 const ephemeral = (command, description) => ({ command, description, is_ephemeral: true });
 const appCommands = [...screens].map(([command, screen]) => ephemeral(command, screen.description));
-appCommands.push(ephemeral("menu", "Открыть личное меню Лиса"));
+appCommands.push(ephemeral("menu", "Открыть личное меню Инея"));
 const reportCommand = ephemeral("report", "Анонимно пожаловаться на сообщение");
 const reviewCommand = ephemeral("reports", "Просмотреть анонимные жалобы");
 const ownedCommands = new Set([...appCommands, reportCommand, reviewCommand].map(({ command }) => command));
@@ -73,7 +73,7 @@ async function replyToTopicCommand(message, api, config, store, username, enable
       return [{ text: item.description, url: url.href }];
     };
     response = {
-      text: screen?.text ?? "Меню Лиса\n\nЧтобы пожаловаться модераторам, ответь на сообщение командой /report.",
+      text: screen?.text ?? "Меню Инея\n\nЧтобы пожаловаться модераторам, ответь на сообщение командой /report.",
       reply_markup: { inline_keyboard: screen ? [link(screen)] : [...screens.values()].map(link) }
     };
   } else return false;

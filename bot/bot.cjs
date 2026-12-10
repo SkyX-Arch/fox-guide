@@ -16,6 +16,8 @@ const { acceptSharedChat, botId, chooseChat, observeManagedChats, rememberMember
 const { handleEditorial } = require("./editorial.cjs");
 const { registerTopicCommands, replyToTopicCommand } = require("./topic-commands.cjs");
 const { handleReportCallback } = require("./topic-reports.cjs");
+const { observeMascotMessage } = require("./mascot.cjs");
+const { communityDay, mascotName } = require("../docs/content.js");
 
 async function handleUpdate(update, api, config, store, username, team, topicCommands = false) {
   if (update.my_chat_member) return rememberMembership(update.my_chat_member, config, store);
@@ -26,6 +28,7 @@ async function handleUpdate(update, api, config, store, username, team, topicCom
   const message = callback?.message ?? update.message;
   if (!callback && message?.chat?.type !== "private" && message) {
     if (await replyToTopicCommand(message, api, config, store, username, topicCommands)) return;
+    observeMascotMessage(message, config, store);
     scoreMessage(message, config, store);
     return groupCommand(message, api, config, store, username);
   }
@@ -148,6 +151,7 @@ async function runBot(api, config, store, signal, log = console) {
       if (Date.now() >= nextPrune) {
         store.pruneChatReceipts();
         store.pruneReports();
+        store.pruneMascotActivity(communityDay(new Date(), config.timeZone));
         nextPrune = Date.now() + 3600000;
       }
       if (!bot) bot = await api("getMe");
@@ -159,7 +163,7 @@ async function runBot(api, config, store, signal, log = console) {
         await api("setMyCommands", { commands: config.commandMenu ?? botCommands, scope: { type: "all_private_chats" } });
         topicCommands = await registerTopicCommands(api, config, bot, log);
         registered = true;
-        log.info(`Лис запущен. Открой @${username} в Telegram и отправь /start.`);
+        log.info(`${mascotName} запущен. Открой @${username} в Telegram и отправь /start.`);
       }
       if (!signal.aborted) await team.refresh();
       for (const update of updates) {

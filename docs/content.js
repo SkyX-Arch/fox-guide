@@ -1,5 +1,7 @@
 "use strict";
 
+const mascotName = "Иней";
+
 const sections = [
   {
     id: "first", icon: "✦", tone: "blue", title: "Я здесь впервые",
@@ -119,5 +121,5 @@ function today(date = new Date(), timeZone = "Asia/Yekaterinburg") {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { sections, topics, materials, communityDay, today };
+  module.exports = { mascotName, sections, topics, materials, communityDay, today };
 }

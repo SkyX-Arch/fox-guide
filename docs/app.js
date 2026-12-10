@@ -25,6 +25,56 @@ function notify(message) {
 const arrow = '<span class="arrow" aria-hidden="true">→</span>';
 const bookmark = '<span class="bookmark" aria-hidden="true"></span>';
 const escapeText = articleMarkdown.utils.escapeHtml;
+const mascotMoods = [
+  { minimum: 0, id: "rest", title: "Спокойное настроение", line: "Устраивайся поудобнее. Можно просто заглянуть и побыть здесь.", wave: "тихонько кивает." },
+  { minimum: 1, id: "hello", title: "Рад встрече", line: "Здорово, что ты сегодня заглянул в разговор. Передаю тебе привет!", wave: "радостно подпрыгивает." },
+  { minimum: 2, id: "curious", title: "Любопытничает", line: "Сегодня у тебя уже были разговоры. Что из них запомнилось больше всего?", wave: "наклоняет голову и прислушивается." },
+  { minimum: 4, id: "playful", title: "Игривое настроение", line: "Рад был видеть тебя в чате. Заглянем в опрос или побудем здесь ещё немного?", wave: "делает два весёлых прыжка." },
+  { minimum: 6, id: "cozy", title: "Уютное настроение", line: "Столько всего сегодня обсудили. Можно выдохнуть и сохранить то, к чему хочется вернуться.", wave: "устраивается поудобнее." }
+];
+
+function mascotMood() {
+  return mascotMoods.findLast(({ minimum }) => (remoteProfile?.mascotMessages ?? 0) >= minimum);
+}
+
+function updateMascot() {
+  const hero = main.querySelector(".mascot-hero");
+  if (!hero) return;
+  const mood = mascotMood();
+  const name = remoteProfile?.identity?.displayName?.trim().split(/\s+/, 1)[0]?.slice(0, 40);
+  const heading = hero.querySelector("h1");
+  const greeting = name ? `Привет, ${name}!` : "Хорошо, что ты здесь";
+  if (heading.textContent !== greeting) heading.textContent = greeting;
+  if (hero.dataset.mood !== mood.id) {
+    hero.dataset.mood = mood.id;
+    hero.querySelector("[data-mood-label]").textContent = mood.title;
+    hero.querySelector("[data-mood-line]").textContent = mood.line;
+  }
+}
+
+function mascotHero() {
+  const mood = mascotMood();
+  return `<section class="mascot-hero" data-mood="${mood.id}" aria-labelledby="mascot-title">
+    <div class="mascot-copy">
+      <p class="eyebrow">${mascotName} · маскот сообщества</p>
+      <h1 id="mascot-title">Хорошо, что ты здесь</h1>
+      <div class="mascot-greeting" aria-live="polite">
+        <p class="mascot-mood" data-mood-label>${mood.title}</p>
+        <p class="mascot-line" data-mood-line>${mood.line}</p>
+      </div>
+      <div class="link-actions">
+        <button class="button primary" type="button" data-mascot-wave>Махнуть лапой</button>
+        <a class="button secondary" href="#profile">Мой профиль ${arrow}</a>
+      </div>
+    </div>
+    <div class="mascot-scene" aria-hidden="true">
+      <span class="mascot-ring"></span>
+      <span class="mascot-glint glint-top">✧</span>
+      <span class="mascot-glint glint-bottom">✦</span>
+      <img class="mascot-sprite" src="mascot.webp" width="1254" height="1254" alt="">
+    </div>
+  </section>`;
+}
 
 function routeCards() {
   return sections.map(section => `
@@ -39,32 +89,12 @@ function routeCards() {
 function home() {
   const { question, label } = today(new Date(), foxConfig.timeZone);
   return `
-    <div class="hero-grid">
-      <section class="hero">
-        <div class="hero-copy">
-          <p class="eyebrow"><span aria-hidden="true">✦</span> Лис-проводник</p>
-          <h1>Привет!<br> Покажу, куда<br class="hero-break"> заглянуть<span>.</span></h1>
-          <p>Для тех, кто впервые в «В своей шкуре», ищет компанию или хочет что-нибудь почитать.</p>
-          ${telegramButton("Открыть в Telegram")}
-        </div>
-        <div class="fox-scene" aria-hidden="true">
-          <div class="halo"></div>
-          <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
-          <span class="sparkle sp-one">✧</span><span class="sparkle sp-two">✦</span><span class="sparkle sp-three">✧</span>
-          <span class="star-dot dot-one"></span><span class="star-dot dot-two"></span>
-          <img src="fox.png" alt="" width="1024" height="1024">
-        </div>
-      </section>
-      <aside class="question-card">
-        <span class="tile-icon white" aria-hidden="true">✳</span>
-        <p class="eyebrow">Вопрос дня <span>·</span> <time>${label}</time></p>
-        <h2>${question}</h2>
-        <div class="link-actions">
-          <a class="button secondary" href="#question">Открыть вопрос ${arrow}</a>
-        </div>
-      </aside>
-    </div>
+    ${mascotHero()}
     <div id="home-poll" data-poll-id="${remotePoll?.state === "active" ? remotePoll.id : ""}">${homePoll()}</div>
+    <aside class="question-card">
+      <div><p class="eyebrow">Вопрос дня <span>·</span> <time>${label}</time></p><h2>${question}</h2></div>
+      <a class="button secondary" href="#question">Открыть вопрос ${arrow}</a>
+    </aside>
     <section class="route-section" aria-labelledby="route-heading">
       <div class="section-heading"><h2 id="route-heading">Куда пойдём?</h2><a class="text-link" href="#sections">Все разделы ${arrow}</a></div>
       <div class="route-grid">${routeCards()}</div>
@@ -141,7 +171,7 @@ function saved() {
   if (connectionState !== "online") {
     const detail = connectionState === "connecting"
       ? "Проверяем подключение к Лису."
-      : "Твои закладки можно открыть командой /saved в чате с Лисом.";
+      : "Твои закладки можно открыть командой /saved в чате с Инеем.";
     return page("Сохранённое", detail, telegramButton("Открыть закладки в Telegram", "saved"));
   }
   const items = materials.filter(item => remoteSaves.includes(item.id));
@@ -165,7 +195,7 @@ function questionPage() {
 }
 
 function events() {
-  return page("Встречи", "Посмотри ближайшие встречи и запишись через Лиса в Telegram.", `
+  return page("Встречи", "Посмотри ближайшие встречи и запишись через Инея в Telegram.", `
     <div class="link-actions">
       ${telegramButton("Посмотреть встречи", "events")}
       ${telegramButton("Мои записи", "my_events", "secondary")}
@@ -378,7 +408,7 @@ function showProfileIdentity(identity) {
 }
 
 function contact() {
-  return page("Связь с командой", "Отправь идею или замечание через Лиса. В том же чате можно посмотреть статус предложения.",
+  return page("Связь с командой", "Отправь идею или замечание через Инея. В том же чате можно посмотреть статус предложения.",
     telegramButton("Открыть предложения в Telegram", "suggest"));
 }
 
@@ -406,6 +436,7 @@ function render(focus = false) {
   };
   const current = Object.hasOwn(screens, view) ? view : "home";
   main.innerHTML = screens[current]();
+  if (current === "home") updateMascot();
   if (current === "profile") {
     showProfileIdentity(remoteProfile?.identity);
     showProfileGrants(remoteProfile?.recentGrants);
@@ -418,7 +449,7 @@ function render(focus = false) {
   }
   updateStorageStatus();
   const title = current === "profile" ? "Мой профиль" : main.querySelector("h1").textContent.replace(/\s+/g, " ").trim();
-  document.title = `${title} · Лис-проводник`;
+  document.title = `${title} · В своей шкуре`;
   if (focus) {
     main.focus({ preventScroll: true });
     window.scrollTo(0, 0);
@@ -463,7 +494,7 @@ async function syncBookmarks(method = "GET", id) {
   } catch (error) {
     connectionState = "offline";
     syncError = error instanceof TypeError || error.name === "TimeoutError"
-      ? "Связь с Лисом прервалась. Повтори подключение."
+      ? "Связь с Инеем прервалась. Повтори подключение."
       : error.message;
     if (method !== "GET") notify(syncError);
   } finally {
@@ -477,6 +508,7 @@ async function syncBookmarks(method = "GET", id) {
       }
     } else {
       updateStorageStatus();
+      updateMascot();
       if (!bookmarkClient) updatePollDisplay();
     }
   }
@@ -505,6 +537,14 @@ async function copyText(text) {
 main.addEventListener("click", async event => {
   const button = event.target.closest("button");
   if (!button) return;
+  if (button.hasAttribute("data-mascot-wave")) {
+    const sprite = main.querySelector(".mascot-sprite");
+    sprite.classList.add("restarting");
+    void sprite.offsetWidth;
+    sprite.classList.remove("restarting");
+    notify(`${mascotName} ${mascotMood().wave}`);
+    return;
+  }
   const { topic: chosenTopic, save } = button.dataset;
   if (button.hasAttribute("data-poll-refresh")) {
     if (bookmarkClient) await syncPoll();
@@ -555,7 +595,9 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 setInterval(() => {
-  if (!document.hidden && currentRoute()[0] === "polls") void syncPoll();
+  if (document.hidden) return;
+  if (currentRoute()[0] === "polls") void syncPoll();
+  else if (currentRoute()[0] === "home" && bookmarkClient) void syncBookmarks();
 }, 25000);
 render();
 if (connectionState === "chat" && location.protocol === "https:" && /(?:^#|&)tgWebAppData=/.test(location.hash)) {

@@ -3,11 +3,12 @@
 const { createHmac, createPublicKey, timingSafeEqual } = require("node:crypto");
 const { createServer } = require("node:http");
 const { isIP } = require("node:net");
-const { materials } = require("../docs/content.js");
+const { materials, communityDay } = require("../docs/content.js");
 const { validLaunch } = require("./public-proxy.cjs");
 const { telegramProfilePhoto } = require("./profile-photo.cjs");
 const { botId } = require("./discovery.cjs");
 const { pollSnapshot } = require("./engagement.cjs");
+const { mascotKey } = require("./mascot.cjs");
 
 const articleIds = new Set(materials.map(item => item.id));
 const path = "/api/v1/bookmarks";
@@ -143,7 +144,10 @@ function miniAppHandler(config, store, telegramApi) {
     }
     try {
       if (articleRoute && !knownArticle(article)) return send(404, { error: "not_found" });
-      if (url === profilePath) return send(200, { profile: store.profile(user), identity: profileIdentity(account) });
+      if (url === profilePath) return send(200, {
+        profile: store.profile(user), identity: profileIdentity(account),
+        mascot: { messages: store.mascotActivity(mascotKey(config, user), communityDay(new Date(), config.timeZone)) }
+      });
       if (url === pollsPath) {
         const last = store.currentPoll() ?? store.latestClosedPoll();
         const poll = last && store.publishedPoll(last.id);
