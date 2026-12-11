@@ -10,6 +10,7 @@ const { test } = require("node:test");
 const { handleUpdate, readConfig } = require("./bot.cjs");
 const { openStore } = require("./store.cjs");
 const { teamDirectory } = require("./team.cjs");
+const { moderationMenu } = require("./moderation.cjs");
 const { communityProgress } = require("../docs/progression.js");
 const { validLaunch } = require("./public-proxy.cjs");
 const { registerTopicCommands } = require("./topic-commands.cjs");
@@ -111,6 +112,7 @@ test("Telegram показывает модерацию только админа
   assert.ok(admins.some(item => item.command === "menu" && item.is_ephemeral));
   assert.ok(admins.some(item => item.command === "reports" && item.is_ephemeral));
   assert.ok(admins.some(item => item.command === "modinfo" && item.is_ephemeral));
+  assert.ok(admins.some(item => item.command === "warns" && item.is_ephemeral));
   assert.ok(admins.some(item => item.command === "mute" && !item.is_ephemeral));
   assert.ok(!members.some(item => ["mute", "reports", "modinfo"].includes(item.command)));
   assert.ok(!admins.some(item => item.command === "ban"));
@@ -454,8 +456,13 @@ test("синхронизация выдаёт и отзывает доступ �
   let now = 0;
   let allowChat = true;
   let allowChannel = true;
-  const api = async (method, { chat_id: source }) => {
-    if (method === "getChatMember") return { status: (source === chat ? allowChat : allowChannel) ? "administrator" : "member" };
+  let channelAdmin = true;
+  const api = async (method, { chat_id: source, user_id: user }) => {
+    if (method === "getChatMember") {
+      const botAdmin = source === chat ? allowChat : allowChannel;
+      const allowed = user === 123 ? botAdmin : source === chat ? user === 90 : user === 11 && channelAdmin;
+      return { status: allowed ? "administrator" : "member", user: { id: user, is_bot: user === 123 || user === 12 } };
+    }
     assert.equal(method, "getChatAdministrators");
     if (source === chat) return allowChat ? [{ status: "creator", user: { id: 90 } }] : [];
     if (!allowChannel) throw new Error();
@@ -470,26 +477,32 @@ test("синхронизация выдаёт и отзывает доступ �
   await team.refresh();
   await bot.send(panel(11), team);
   assert.match(bot.last().params.text, /Панель команды/);
-  assert.equal(team.has(12), false);
+  assert.equal(await team.verify(12), false);
+  channelAdmin = false;
+  await bot.send(panel(11), team);
+  assert.doesNotMatch(bot.last().params.text, /Панель команды/);
+  channelAdmin = true;
+  now += 60000;
+  await team.refresh();
   team.observe({ chat_member: { chat: { id: options.adminChannel }, old_chat_member: { status: "administrator" },
     new_chat_member: { status: "member", user: { id: 11 } } } });
-  assert.equal(team.has(11), false);
+  assert.equal(await team.verify(11), false);
   allowChannel = false;
   now += 60000;
   await team.refresh();
-  assert.equal(team.has(11), false);
-  assert.equal(team.has(90), true);
+  assert.equal(await team.verify(11), false);
+  assert.equal(await team.verify(90), true);
   allowChat = false;
   now += 60000;
   await team.refresh();
-  assert.equal(team.has(90), false);
+  assert.equal(await team.verify(90), false);
   await bot.send(panel(99), team);
   assert.match(bot.last().params.text, /Панель команды/);
 
   const unpinned = teamDirectory(async () => { throw new Error("Unpinned username should never be queried"); },
     { ...options, syncChatAdmins: false, adminChannel: "@test_channel" }, log);
   await unpinned.refresh();
-  assert.equal(unpinned.has(11), false);
+  assert.equal(await unpinned.verify(11), false);
 });
 
 test("настройки санкций применяют срок и порог, требуют причину и отключают команды", async t => {
@@ -596,6 +609,13 @@ test("модерация ограничена одной группой и ре�
   await bot.send(warning);
   assert.equal(bot.store.warns(chat, 11), 1);
   await bot.send(bot.makeText(99, "/warns 11"));
+  assert.equal(bot.last().params.chat_id, 99);
+  assert.match(bot.last().params.text, /Активных предупреждений — 1/);
+  const topicWarnings = bot.makeText(99, "/warns 11");
+  Object.assign(topicWarnings.message, { ephemeral_message_id: 43, message_thread_id: 44 });
+  await bot.send(topicWarnings, undefined, true);
+  assert.equal(bot.last().params.ephemeral_message_parameters.receiver_user_id, 99);
+  assert.equal(bot.last().params.message_thread_id, 44);
   assert.match(bot.last().params.text, /Активных предупреждений — 1/);
   await bot.send(bot.makeText(99, "/unwarn 11"));
   assert.equal(bot.store.warns(chat, 11), 0);
@@ -623,6 +643,45 @@ test("модерация ограничена одной группой и ре�
   assert.equal(bot.actions.find(call => call.method === "unbanChatMember").params.only_if_banned, true);
 });
 
+test("обычному участнику недоступны все команды модерации, в том числе при ручном доступе к панели", async t => {
+  const bot = fixture(t, { ...config, adminIds: new Set([11]) });
+  bot.store.recordModAction(chat, 1, 12, 99, "warn", "Сведения журнала");
+  for (const command of Object.keys(moderationMenu)) {
+    const update = bot.makeText(11, `/${command}@FoxTestBot 12`);
+    const start = bot.actions.length;
+    await bot.send(update);
+    assert.ok(bot.actions.slice(start).every(action => action.method === "getChatMember" &&
+      action.params.user_id === 11), command);
+    assert.equal(bot.store.modAction(chat, update.message.message_id), undefined, command);
+  }
+  for (const command of ["warns", "modinfo", "reports"]) {
+    const update = bot.makeText(11, command === "reports" ? "/reports" : `/${command} 12`);
+    update.message.ephemeral_message_id = 45;
+    await bot.send(update, undefined, true);
+    const { method, params } = bot.last();
+    assert.equal(method, "sendMessage");
+    assert.equal(params.ephemeral_message_parameters.receiver_user_id, 11);
+    assert.match(params.text, /доступна администраторам/);
+    assert.doesNotMatch(params.text, /Сведения журнала|Активных предупреждений/);
+  }
+  assert.equal(bot.store.warns(chat, 12), 1);
+  assert.equal(bot.store.profile(12).grantXp, 0);
+});
+
+test("бот повторно проверяет право на санкцию после запроса данных участника", async t => {
+  const bot = fixture(t);
+  const calls = [];
+  let lookedUpTarget = false;
+  await handleUpdate(bot.makeText(99, "/ban 12 Причина"), async (method, { user_id: user }) => {
+    calls.push(method);
+    assert.equal(method, "getChatMember");
+    if (user === 12) lookedUpTarget = true;
+    return { status: lookedUpTarget ? "member" : "creator", user: { id: user } };
+  }, config, bot.store, "FoxTestBot");
+  assert.deepEqual(calls, ["getChatMember", "getChatMember", "getChatMember"]);
+  assert.equal(bot.store.moderationHistory(chat, 12).totals.bans, 0);
+});
+
 test("ответы модерации показывают имя и профиль во всех командах об участнике", async t => {
   const bot = fixture(t);
   const alice = { id: 11, first_name: "Алиса 🐾", last_name: "Фокс <&>", username: "alice_fox" };
@@ -638,13 +697,15 @@ test("ответы модерации показывают имя и профи�
     ["/xp 11 5 За вклад", "Опыт начислен", 11]
   ];
   for (const [command, title, id] of cases) {
-    const reason = /^\/(?:warns|xp) /.test(command) ? "" : `Решение команды по действию «${title}»`;
+    const privateReply = command.startsWith("/warns ");
+    const reason = privateReply || command.startsWith("/xp ") ? "" : `Решение команды по действию «${title}»`;
     const update = bot.makeText(99, reason ? `${command} — ${reason}` : command);
     Object.assign(update.message, { is_topic_message: true, message_thread_id: 17 });
     await bot.send(update);
     const { method, params } = bot.last();
     assert.equal(method, "sendMessage");
-    assert.equal(params.message_thread_id, 17);
+    assert.equal(params.chat_id, privateReply ? 99 : chat);
+    assert.equal(params.message_thread_id, privateReply ? undefined : 17);
     const [heading, person] = params.entities;
     assert.ok(params.text.slice(heading.offset, heading.offset + heading.length).endsWith(title));
     assert.equal(params.text.slice(person.offset, person.offset + person.length),

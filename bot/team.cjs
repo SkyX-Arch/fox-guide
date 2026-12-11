@@ -2,6 +2,17 @@
 
 const isAdmin = member => ["creator", "administrator"].includes(member?.status);
 
+async function humanAdministrator(api, chat, user) {
+  if (!Number.isSafeInteger(chat) || chat >= 0 || !Number.isSafeInteger(user) || user <= 0) return null;
+  try {
+    const member = await api("getChatMember", { chat_id: chat, user_id: user }, AbortSignal.timeout(6000));
+    return isAdmin(member) && member.user?.id === user && !member.user.is_bot ? member : null;
+  } catch (error) {
+    if ([400, 403].includes(error.code)) return null;
+    throw error;
+  }
+}
+
 function adminSources(config) {
   return [
     ...(config.modChatId && config.syncChatAdmins ? [{ chat: config.modChatId, label: "Чат" }] : []),
@@ -52,10 +63,26 @@ function teamDirectory(api, config, log, clock = Date.now) {
         refreshAt = 0;
       }
     },
-    has(user) {
-      return [...byChat.values()].some(admins => admins.has(user));
+    async verify(user) {
+      const candidates = sources.filter(({ chat }) => byChat.get(chat)?.has(user));
+      const checks = await Promise.all(candidates.map(async ({ chat }) => {
+        try {
+          const membership = await api("getChatMember", { chat_id: chat, user_id: bot }, AbortSignal.timeout(6000));
+          if (!isAdmin(membership) || membership.user?.id !== bot) {
+            byChat.delete(chat);
+            return null;
+          }
+          const member = await humanAdministrator(api, chat, user);
+          if (!member) byChat.get(chat)?.delete(user);
+          return member;
+        } catch (error) {
+          if (Number.isInteger(error.code)) return null;
+          throw error;
+        }
+      }));
+      return checks.some(Boolean);
     }
   };
 }
 
-module.exports = { adminSources, isAdmin, teamDirectory, telegramAdmins };
+module.exports = { adminSources, isAdmin, humanAdministrator, teamDirectory, telegramAdmins };

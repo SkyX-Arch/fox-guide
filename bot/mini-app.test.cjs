@@ -238,6 +238,7 @@ test("API проверяет origin, подпись, срок сессии и и
 
   for (const raw of [
     initData(11, Math.floor(Date.now() / 1000) - 3700),
+    initData(11, `+${Math.floor(Date.now() / 1000)}`),
     initData(11).replace("%3A11%2C", "%3A22%2C"),
     `${initData(11)}&auth_date=1`
   ]) {

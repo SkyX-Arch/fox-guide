@@ -1,7 +1,7 @@
 "use strict";
 
 const { createHmac } = require("node:crypto");
-const { isAdmin } = require("./team.cjs");
+const { humanAdministrator } = require("./team.cjs");
 
 const pageSize = 5;
 const positiveInt = value => Number.isSafeInteger(value) && value > 0;
@@ -70,7 +70,7 @@ function reportsPage(chat, store, offset = 0) {
 }
 
 async function canReviewReports(api, chat, user) {
-  return Boolean(internalChat(chat)) && isAdmin(await api("getChatMember", { chat_id: chat, user_id: user }));
+  return Boolean(internalChat(chat)) && Boolean(await humanAdministrator(api, chat, user));
 }
 
 async function handleReportCallback(callback, api, config, store) {
@@ -79,7 +79,8 @@ async function handleReportCallback(callback, api, config, store) {
   const chat = message?.chat?.id;
   const user = callback.from?.id;
   const answer = text => api("answerCallbackQuery", { callback_query_id: callback.id, ...(text && { text }) });
-  if (!match || chat !== config.modChatId || !message?.ephemeral_message_id || !positiveInt(user) ||
+  if (!match || chat !== config.modChatId || message?.chat?.type !== "supergroup" ||
+      !positiveInt(message.ephemeral_message_id) || !positiveInt(user) || callback.from.is_bot ||
       (message.receiver_user && message.receiver_user.id !== user) || !await canReviewReports(api, chat, user)) {
     return answer("Эта очередь доступна администраторам группы.");
   }

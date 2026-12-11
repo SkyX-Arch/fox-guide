@@ -36,10 +36,15 @@ function requestLimit(max, maxClients) {
 function miniAppUser(raw, secret, now = Math.floor(Date.now() / 1000)) {
   if (typeof raw !== "string" || raw.length > 8192) return undefined;
   const fields = new URLSearchParams(raw);
-  if (new Set(fields.keys()).size !== [...fields.keys()].length) return undefined;
+  const keys = new Set();
+  for (const [key, value] of fields) {
+    if (!/^[a-z][a-z0-9_]*$/.test(key) || keys.has(key) || /[\r\n\0]/.test(value)) return undefined;
+    keys.add(key);
+  }
   const hash = fields.get("hash");
-  const authDate = Number(fields.get("auth_date"));
-  if (!/^[\da-f]{64}$/i.test(hash ?? "") || !Number.isSafeInteger(authDate) ||
+  const timestamp = fields.get("auth_date");
+  const authDate = Number(timestamp);
+  if (!/^[\da-f]{64}$/i.test(hash ?? "") || !/^[1-9]\d{0,15}$/.test(timestamp ?? "") || !Number.isSafeInteger(authDate) ||
       authDate < now - sessionLifetime || authDate > now + 60) return undefined;
 
   fields.delete("hash");

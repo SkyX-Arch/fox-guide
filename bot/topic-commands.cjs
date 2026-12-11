@@ -2,7 +2,7 @@
 
 const { signedLaunchTicket } = require("./public-proxy.cjs");
 const { showPage } = require("./guide.cjs");
-const { moderationMenu, moderationSummary } = require("./moderation.cjs");
+const { moderationMenu, privateModerationCommands, privateModerationResponse } = require("./moderation.cjs");
 const { canReviewReports, reportsPage, submitTopicReport } = require("./topic-reports.cjs");
 
 const screens = new Map([
@@ -50,7 +50,7 @@ async function registerTopicCommands(api, config, bot, log) {
   }
   const participant = [...appCommands, reportCommand];
   const moderation = Object.entries(moderationMenu).filter(([command]) => !config.disabledCommands?.has(command))
-    .map(([command, description]) => command === "modinfo" ? ephemeral(command, description) : { command, description });
+    .map(([command, description]) => privateModerationCommands.has(command) ? ephemeral(command, description) : { command, description });
   const setup = async (type, commands, label) => {
     try {
       if (await setScopedCommands(api, { type, chat_id: config.modChatId }, commands)) return true;
@@ -153,9 +153,9 @@ async function replyToTopicCommand(message, api, config, store, username, enable
   } else if (command === "reports" && !argument) {
     response = await canReviewReports(api, message.chat.id, message.from.id)
       ? reportsPage(message.chat.id, store) : { text: "Эта очередь доступна администраторам группы." };
-  } else if (command === "modinfo") {
-    response = await moderationSummary(message, argument.trim(), api, config, store) ??
-      { text: "Сводка доступна администраторам группы, если команда включена." };
+  } else if (privateModerationCommands.has(command)) {
+    response = await privateModerationResponse(message, command, argument.trim(), api, config, store) ??
+      { text: "Команда доступна администраторам группы с нужными правами." };
   } else if ((screens.has(command) || command === "menu") && !argument) {
     const context = { user: message.from.id, store, config, username, firstName: message.from.first_name, admin: false };
     response = command === "menu" || (appAvailable && config.webAppUrl)

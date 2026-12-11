@@ -8,7 +8,7 @@ const { openStore } = require("./store.cjs");
 const { botCommands, commandScreens, startScreens, consumeText, showPage } = require("./guide.cjs");
 const { startMiniAppApi } = require("./mini-app.cjs");
 const { publicProxyConfig, startPublicProxy } = require("./public-proxy.cjs");
-const { groupCommand, handleJoin, handleConsent, moderationSummary } = require("./moderation.cjs");
+const { groupCommand, handleJoin, handleConsent, privateModerationCommands, privateModerationResponse } = require("./moderation.cjs");
 const { setPoll, scoreMessage } = require("./engagement.cjs");
 const { communitySettings } = require("./settings.cjs");
 const { teamDirectory } = require("./team.cjs");
@@ -37,7 +37,7 @@ async function handleUpdate(update, api, config, store, username, team, topicCom
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user) || user !== message.chat.id) return;
 
   const context = { user, store, config, username, firstName: (callback?.from ?? message.from)?.first_name,
-    admin: config.adminIds.has(user) || Boolean(team?.has(user)) };
+    admin: config.adminIds.has(user) || Boolean(await team?.verify(user)) };
   if (message.chat_shared) {
     if (context.admin) return acceptSharedChat(api, user, message.chat_shared, config, store);
     return;
@@ -67,9 +67,9 @@ async function handleUpdate(update, api, config, store, username, team, topicCom
         return context.admin ? chooseChat(api, user) : api("sendMessage", { chat_id: user, text: "Эта функция доступна команде." });
       }
       if (command === "article") return handleEditorial(api, context, "open");
-      if (command === "modinfo") {
-        const summary = await moderationSummary(message, text.slice(address.length + 1).trim(), api, config, store);
-        return api("sendMessage", { chat_id: user, ...(summary ?? { text: "Сводка доступна администраторам группы, если команда включена." }),
+      if (privateModerationCommands.has(command)) {
+        const summary = await privateModerationResponse(message, command, text.slice(address.length + 1).trim(), api, config, store);
+        return api("sendMessage", { chat_id: user, ...(summary ?? { text: "Команда доступна администраторам группы с нужными правами." }),
           link_preview_options: { is_disabled: true } });
       }
       const articleId = command === "start" && payload?.startsWith("material_") ? payload.slice(9) : undefined;
