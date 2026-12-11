@@ -177,6 +177,50 @@ function onboarding(store, user) {
   return screen(`Первые шаги · ${count} из ${steps.length}\n\n${count === steps.length ? "Все шаги пройдены. Загляни на ближайшую встречу или выбери вопрос дня." : "Выбери любой шаг и отметь его, когда закончишь. Прогресс сохранится."}`, [...rows, back()]);
 }
 
+function profilePage({ user, store, firstName }) {
+  const profile = store.profile(user);
+  const progress = communityProgress(profile);
+  const earned = progress.achievements.filter(item => item.earned);
+  const name = typeof firstName === "string"
+    ? firstName.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 64).toWellFormed()
+    : "";
+  const filled = progress.next
+    ? Math.floor(10 * (progress.points - progress.minimum) / (progress.next - progress.minimum)) : 10;
+  const parts = [];
+  const entities = [];
+  let offset = 0;
+  const line = (text, bold = false) => {
+    if (bold) entities.push({ type: "bold", offset, length: text.length });
+    parts.push(text);
+    offset += text.length + 1;
+  };
+  line("🦊 Мой профиль", true);
+  line(name ? `Привет, ${name}! Вот твой прогресс в сообществе.` : "Вот твой прогресс в сообществе.");
+  line("");
+  line(`🌿 Уровень ${progress.level} · ${progress.title}`, true);
+  line(`${"▰".repeat(filled)}${"▱".repeat(10 - filled)}  Опыт · ${progress.points}`);
+  line(progress.next ? `До следующего уровня — ещё ${progress.next - progress.points} опыта.` : "Ты на высшем уровне.");
+  line("");
+  line("🐾 Участие", true);
+  line(`Первые шаги — ${profile.steps} из ${steps.length} · опросы — ${profile.polls}`);
+  line(`Ближайшие встречи — ${profile.meetings} · закладки — ${profile.bookmarks}`);
+  line(`Опыт из чата — ${profile.chatXp} · сообщений с опытом — ${profile.messages}`);
+  line(`Опыт от команды — ${profile.grantXp}`);
+  line("");
+  line(`🏅 Достижения · ${earned.length} из ${progress.achievements.length}`, true);
+  if (earned.length) line(earned.map(item => item.title).join(" · "));
+  else line("Первое достижение ждёт тебя в опросах, закладках или на встрече.");
+  if (profile.recentGrants.length) {
+    line("");
+    line("🤍 Последние начисления от команды", true);
+    for (const { points, reason } of profile.recentGrants) line(`+${points} · ${reason}`);
+  }
+  return {
+    ...screen(parts.join("\n"), [[button("Опросы", "poll"), button("Мои закладки", "saved")], back()]),
+    entities
+  };
+}
+
 function showPage(name, context) {
   const { user, store, config, admin } = context;
   const [page, id, position] = name.split(":");
@@ -208,25 +252,8 @@ function showPage(name, context) {
         `/${command} — ${description}`).join("\n") || "Открой /start, чтобы перейти в главное меню."}`);
     case "id":
       return screen(`Твой Telegram ID: ${user}`);
-    case "profile": {
-      const profile = store.profile(user);
-      const progress = communityProgress(profile);
-      const achievements = progress.achievements.filter(item => item.earned).map(item => item.title);
-      return screen([
-        "Мой профиль", "",
-        `Уровень ${progress.level} · ${progress.title} (${progress.points} баллов)`,
-        ...(progress.next ? [`До следующего уровня: ${progress.next - progress.points} баллов.`] : []),
-        `Первые шаги: ${profile.steps} из ${steps.length}`,
-        `Опросов пройдено: ${profile.polls}`,
-        `Ближайших встреч: ${profile.meetings}`,
-        `Закладок: ${profile.bookmarks}`,
-        `Опыт из чата: ${profile.chatXp} · сообщений с опытом: ${profile.messages}`,
-        `Опыт от команды: ${profile.grantXp}`,
-        ...(achievements.length ? ["", `Достижения: ${achievements.join(", ")}.`] : []),
-        ...(profile.recentGrants.length ? ["", "Последние начисления от команды",
-          ...profile.recentGrants.map(({ points, reason }) => `+${points} · ${reason}`)] : [])
-      ].join("\n"), [[button("Опросы", "poll")], back()]);
-    }
+    case "profile":
+      return profilePage(context);
     case "poll":
       return pollPage(context, id === undefined ? undefined : validId ? number : 0);
     case "vote":

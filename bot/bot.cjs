@@ -14,20 +14,21 @@ const { communitySettings } = require("./settings.cjs");
 const { teamDirectory } = require("./team.cjs");
 const { acceptSharedChat, botId, chooseChat, observeManagedChats, rememberMembership } = require("./discovery.cjs");
 const { handleEditorial } = require("./editorial.cjs");
-const { registerTopicCommands, replyToTopicCommand } = require("./topic-commands.cjs");
+const { registerTopicCommands, replyToTopicCommand, handleTopicScreenCallback } = require("./topic-commands.cjs");
 const { handleReportCallback } = require("./topic-reports.cjs");
 const { observeMascotMessage } = require("./mascot.cjs");
 const { communityDay, mascotName } = require("../docs/content.js");
 
-async function handleUpdate(update, api, config, store, username, team, topicCommands = false) {
+async function handleUpdate(update, api, config, store, username, team, topicCommands = false, topicAppAvailable = true) {
   if (update.my_chat_member) return rememberMembership(update.my_chat_member, config, store);
   if (update.chat_join_request) return handleJoin(update.chat_join_request, api, config, store);
   const callback = update.callback_query;
   if (callback?.data?.startsWith("gate:")) return handleConsent(callback, api, config, store);
   if (callback?.data?.startsWith("report:")) return handleReportCallback(callback, api, config, store);
+  if (callback?.data?.startsWith("t:")) return handleTopicScreenCallback(callback, api, config, store, username, topicAppAvailable);
   const message = callback?.message ?? update.message;
   if (!callback && message?.chat?.type !== "private" && message) {
-    if (await replyToTopicCommand(message, api, config, store, username, topicCommands)) return;
+    if (await replyToTopicCommand(message, api, config, store, username, topicCommands, topicAppAvailable)) return;
     observeMascotMessage(message, config, store);
     scoreMessage(message, config, store);
     return groupCommand(message, api, config, store, username);
@@ -35,7 +36,8 @@ async function handleUpdate(update, api, config, store, username, team, topicCom
   const user = (callback?.from ?? message?.from)?.id;
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user) || user !== message.chat.id) return;
 
-  const context = { user, store, config, username, admin: config.adminIds.has(user) || Boolean(team?.has(user)) };
+  const context = { user, store, config, username, firstName: (callback?.from ?? message.from)?.first_name,
+    admin: config.adminIds.has(user) || Boolean(team?.has(user)) };
   if (message.chat_shared) {
     if (context.admin) return acceptSharedChat(api, user, message.chat_shared, config, store);
     return;
@@ -91,10 +93,11 @@ async function handleUpdate(update, api, config, store, username, team, topicCom
   }
   if (!result) return;
 
-  const { text, rows } = result;
+  const { text, rows, entities } = result;
   const response = {
     chat_id: message.chat.id,
     text,
+    ...(entities && { entities }),
     link_preview_options: { is_disabled: true },
     reply_markup: { inline_keyboard: rows }
   };
@@ -182,7 +185,7 @@ async function runBot(api, config, store, signal, log = console) {
         try {
           team.observe(update);
           await observeChat(update.message?.chat ?? update.channel_post?.chat);
-          await handleUpdate(update, api, config, store, username, team, topicCommands);
+          await handleUpdate(update, api, config, store, username, team, topicCommands, Boolean(bot.has_main_web_app));
         } catch (error) {
           if (![400, 403].includes(error.code)) throw error;
           log.warn(`Telegram отклонил ответ на обновление ${update.update_id} (${error.code}).`);

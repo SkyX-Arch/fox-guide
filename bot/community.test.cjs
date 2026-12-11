@@ -48,8 +48,8 @@ function fixture(t, options = config) {
     return true;
   };
 
-  function send(update, team, topicCommands) {
-    return handleUpdate(update, api, options, store, "FoxTestBot", team, topicCommands);
+  function send(update, team, topicCommands, topicAppAvailable) {
+    return handleUpdate(update, api, options, store, "FoxTestBot", team, topicCommands, topicAppAvailable);
   }
 
   function makeText(user, text, target, group = chat, type = "supergroup") {
@@ -114,6 +114,8 @@ test("Telegram показывает модерацию только админа
   assert.ok(admins.some(item => item.command === "mute" && !item.is_ephemeral));
   assert.ok(!members.some(item => ["mute", "reports", "modinfo"].includes(item.command)));
   assert.ok(!admins.some(item => item.command === "ban"));
+  assert.equal(await registerTopicCommands(api, settings, { has_main_web_app: false }, log), true);
+  assert.ok(published.get("chat").some(item => item.command === "profile" && item.is_ephemeral));
 });
 
 test("участник получает подписанный переход только в личном ответе исходного топика", async t => {
@@ -133,7 +135,9 @@ test("участник получает подписанный переход т
     assert.equal(params.message_thread_id, 44);
     assert.deepEqual(params.ephemeral_message_parameters, { receiver_user_id: 11 });
     assert.deepEqual(params.reply_parameters, { ephemeral_message_id: 43 });
-    const url = new URL(params.reply_markup.inline_keyboard[0][0].url);
+    const [launch, textOption] = params.reply_markup.inline_keyboard[0];
+    assert.match(textOption.callback_data, /^t:b:/);
+    const url = new URL(launch.url);
     assert.equal(url.origin, "https://t.me");
     const start = url.searchParams.get("startapp");
     assert.match(start, /^[\w-]{1,512}$/);
@@ -152,6 +156,82 @@ test("участник получает подписанный переход т
   assert.deepEqual(params.ephemeral_message_parameters, { receiver_user_id: 11 });
   assert.deepEqual(params.reply_markup.inline_keyboard.map(row =>
     new URL(row[0].url).searchParams.get("startapp").split("_", 1)[0]), ["polls", "materials", "profile"]);
+});
+
+test("текстовый профиль в топике форматируется и доступен только автору команды", async t => {
+  const bot = fixture(t, { ...config, webAppUrl: "https://example.test/fox/" });
+  bot.store.grantExperience(chat, 1, 11, 99, 12, "За помощь новичку");
+  bot.store.grantExperience(chat, 2, 12, 99, 34, "Чужое начисление");
+  const command = bot.makeText(11, "/profile");
+  Object.assign(command.message, { ephemeral_message_id: 43, message_thread_id: 44 });
+  await bot.send(command, undefined, true);
+  const data = bot.last().params.reply_markup.inline_keyboard[0][1].callback_data;
+  const press = (user, fields = {}) => bot.send({ callback_query: {
+    id: "profile", data, from: { id: user, first_name: "Алиса 🐾" },
+    message: { chat: { id: chat, type: "supergroup" }, ephemeral_message_id: 70, ...fields }
+  } });
+
+  await press(12);
+  assert.equal(bot.last().method, "answerCallbackQuery");
+  await press(11, { receiver_user: { id: 12 } });
+  assert.equal(bot.last().method, "answerCallbackQuery");
+  await press(11, { ephemeral_message_id: undefined });
+  assert.equal(bot.last().method, "answerCallbackQuery");
+  assert.equal(bot.actions.filter(action => action.method === "sendMessage").length, 1);
+  assert.ok(bot.actions.every(action => action.method !== "editEphemeralMessageText"));
+
+  await press(11);
+  const { method, params } = bot.last();
+  assert.equal(method, "editEphemeralMessageText");
+  assert.equal(params.ephemeral_message_id, 70);
+  assert.equal(params.receiver_user_id, 11);
+  assert.match(params.text, /Привет, Алиса 🐾!/);
+  assert.match(params.text, /[▰▱]{10}  Опыт · 12/);
+  assert.match(params.text, /\+12 · За помощь новичку/);
+  assert.doesNotMatch(params.text, /Чужое начисление/);
+  assert.deepEqual(params.entities.map(({ offset, length }) => params.text.slice(offset, offset + length)), [
+    "🦊 Мой профиль", "🌿 Уровень 1 · Новичок", "🐾 Участие", "🏅 Достижения · 1 из 13",
+    "🤍 Последние начисления от команды"
+  ]);
+});
+
+test("в личном меню топика можно менять голос и сохранять материалы без Mini App", async t => {
+  const bot = fixture(t, { ...config, webAppUrl: "https://example.test/fox/" });
+  bot.store.savePollDraft(99, 1, "Когда встретимся?", ["В пятницу", "В субботу"]);
+  const { id } = bot.store.pollDraft(99);
+  assert.ok(bot.store.openPoll(99, id));
+  const command = bot.makeText(11, "/menu");
+  command.message.ephemeral_message_id = 43;
+  await bot.send(command, undefined, true, false);
+  const keyboard = () => bot.last().params.reply_markup.inline_keyboard.flat();
+  const press = text => {
+    const { callback_data: data } = keyboard().find(button => text.test(button.text));
+    return bot.send({ callback_query: {
+      id: text.source, data, from: { id: 11 },
+      message: { chat: { id: chat, type: "supergroup" }, ephemeral_message_id: 70, receiver_user: { id: 11 } }
+    } }, undefined, true, false);
+  };
+  assert.ok(keyboard().every(button => button.callback_data));
+  await press(/^Опросы здесь$/);
+  assert.match(bot.last().params.text, /Когда встретимся/);
+  await press(/^В пятницу$/);
+  await press(/^В субботу$/);
+  assert.match(bot.last().params.text, /В пятницу — 0\nВ субботу — 1/);
+  assert.equal(bot.store.pollResults(11, id).choice, 1);
+  assert.equal(bot.store.pollResults(12, id).choice, null);
+  await press(/Все опросы/);
+  await press(/Главное меню/);
+  await press(/^Материалы здесь$/);
+  await press(/^Самопринятие$/);
+  await press(/^Как я разговариваю с собой$/);
+  await press(/^Сохранить$/);
+  assert.match(bot.last().params.text, /Сохранил!/);
+  await press(/Мои закладки/);
+  assert.ok(keyboard().some(button => button.text === "Как я разговариваю с собой"));
+  assert.deepEqual(bot.store.bookmarks(11), ["inner-voice"]);
+  assert.deepEqual(bot.store.bookmarks(12), []);
+  assert.ok(bot.actions.filter(action => action.method === "editEphemeralMessageText")
+    .every(action => action.params.receiver_user_id === 11 && action.params.ephemeral_message_id === 70));
 });
 
 test("личная жалоба скрывает автора, объединяется с дубликатами и видна только админам группы", async t => {
@@ -258,9 +338,9 @@ test("команда открывает и закрывает опрос вру�
   assert.deepEqual(bot.store.pollResults(11, draft.id).counts.map(row => row.votes), [1, 1]);
   assert.equal(bot.store.pollResults(11, next.id).choice, null);
   await bot.dm(11, "/profile");
-  assert.match(bot.last().params.text, /Опросов пройдено: 1/);
-  assert.match(bot.last().params.text, /Уровень 1 · Новичок \(5 баллов\)/);
-  assert.match(bot.last().params.text, /Достижения: Первый голос/);
+  assert.match(bot.last().params.text, /опросы — 1/);
+  assert.match(bot.last().params.text, /Уровень 1 · Новичок\n[▰▱]{10}  Опыт · 5/);
+  assert.match(bot.last().params.text, /Достижения · 1 из 13\nПервый голос/);
   assert.equal(bot.store.profile(99).polls, 0);
   await bot.press(11, "privacy_delete");
   assert.equal(bot.store.profile(11).polls, 0);
