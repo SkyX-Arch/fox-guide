@@ -32,7 +32,11 @@ function fixture(t, options = config) {
   let deniedDm = false;
   const api = async (method, params) => {
     actions.push({ method, params });
-    if (method === "getChatMember") return members.get(params.user_id) ?? { status: "left", user: { id: params.user_id } };
+    if (method === "getChatMember") {
+      const member = members.get(params.user_id);
+      if (member instanceof Error) throw member;
+      return member ?? { status: "left", user: { id: params.user_id } };
+    }
     if (method === "createChatInviteLink") return { invite_link: "https://t.me/+testOnly" };
     if (method === "sendMessage" && params.chat_id === 99 && deniedDm) {
       throw Object.assign(new Error(), { code: 403 });
@@ -442,7 +446,7 @@ test("модерация ограничена одной группой и ре�
   await bot.send(warning);
   assert.equal(bot.store.warns(chat, 11), 1);
   await bot.send(bot.makeText(99, "/warns 11"));
-  assert.match(bot.last().params.text, /11: 1/);
+  assert.match(bot.last().params.text, /Активных предупреждений — 1/);
   await bot.send(bot.makeText(99, "/unwarn 11"));
   assert.equal(bot.store.warns(chat, 11), 0);
   await bot.send(bot.makeText(99, "/modpoll"));
@@ -467,6 +471,45 @@ test("модерация ограничена одной группой и ре�
   assert.deepEqual(bot.actions.filter(call => call.method === "banChatMember").at(-1).params, { chat_id: chat, user_id: 11 });
   await bot.send(bot.makeText(99, "/unban 11"));
   assert.equal(bot.actions.find(call => call.method === "unbanChatMember").params.only_if_banned, true);
+});
+
+test("ответы модерации показывают имя и профиль во всех командах об участнике", async t => {
+  const bot = fixture(t);
+  const alice = { id: 11, first_name: "Алиса 🐾", last_name: "Фокс <&>", username: "alice_fox" };
+  const forest = { id: 12, first_name: "Лес 🌿" };
+  bot.members.set(11, { status: "member", user: alice });
+  bot.members.set(12, { status: "restricted", is_member: true, user: forest });
+  const cases = [
+    ["/warn 11", "Предупреждение", 11], ["/warns 11", "Предупреждения", 11],
+    ["/unwarn 11", "Предупреждение снято", 11], ["/mute 11 8", "Мут", 11],
+    ["/unmute 12", "Мут снят", 12], ["/ban 11", "Блокировка", 11],
+    ["/unban 11", "Блокировка снята", 11], ["/kick 11", "Исключение из группы", 11],
+    ["/modexempt 12", "Исключение из допуска", 12], ["/modunexempt 12", "Исключение снято", 12],
+    ["/xp 11 5 За вклад", "Опыт начислен", 11]
+  ];
+  for (const [command, title, id] of cases) {
+    const update = bot.makeText(99, command);
+    Object.assign(update.message, { is_topic_message: true, message_thread_id: 17 });
+    await bot.send(update);
+    const { method, params } = bot.last();
+    assert.equal(method, "sendMessage");
+    assert.equal(params.message_thread_id, 17);
+    const [heading, person] = params.entities;
+    assert.ok(params.text.slice(heading.offset, heading.offset + heading.length).endsWith(title));
+    assert.equal(params.text.slice(person.offset, person.offset + person.length),
+      id === 11 ? "Алиса 🐾 Фокс <&> · @alice_fox" : "Лес 🌿");
+    assert.equal(person.url, id === 11 ? "https://t.me/alice_fox" : "tg://user?id=12");
+    assert.doesNotMatch(params.text, /ID \d+/);
+  }
+  bot.members.set(12, Object.assign(new Error("user not found"), { code: 400 }));
+  const reply = bot.makeText(99, "/warns", 12);
+  reply.message.reply_to_message.from = forest;
+  await bot.send(reply);
+  assert.match(bot.last().params.text, /Лес 🌿/);
+  assert.equal(bot.last().params.entities[1].url, "tg://user?id=12");
+  await bot.send(bot.makeText(99, "/warns 12"));
+  assert.match(bot.last().params.text, /ID 12/);
+  assert.equal(bot.last().params.entities.length, 1);
 });
 
 test("заявка ждёт актуального согласия, исключение допускает повторный вход", async t => {

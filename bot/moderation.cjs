@@ -105,14 +105,27 @@ async function handleConsent(callback, api, config, store) {
 
 function targetFrom(message, argument) {
   const reply = message.reply_to_message;
-  if (reply && !reply.sender_chat && Number.isSafeInteger(reply.from?.id)) {
-    return { user: reply.from.id, remainder: argument };
+  if (reply && !reply.sender_chat && Number.isSafeInteger(reply.from?.id) && reply.from.id > 0) {
+    return { user: reply.from.id, identity: reply.from, remainder: argument };
   }
   const [id] = argument.split(/\s+/, 1);
   const number = Number(id);
   return /^\d+$/.test(id) && Number.isSafeInteger(number) && number > 0
     ? { user: number, remainder: argument.slice(id.length).trim() }
     : {};
+}
+
+function moderatorSubject(target, member) {
+  const verified = member?.user?.id === target.user ? member.user : null;
+  const identity = verified?.first_name ? verified : target.identity ?? verified;
+  const handle = (verified ?? identity)?.username;
+  const username = typeof handle === "string" && /^[A-Za-z0-9_]{1,32}$/.test(handle) ? handle : "";
+  const name = [identity?.first_name, identity?.last_name]
+    .filter(part => typeof part === "string").join(" ")
+    .replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/gu, " ").trim();
+  const label = [name, username && `@${username}`].filter(Boolean).join(" · ") || `Участник · ID ${target.user}`;
+  const url = verified && username ? `https://t.me/${username}` : identity ? `tg://user?id=${target.user}` : null;
+  return { label, url };
 }
 
 async function applyGroupAction(command, target, payload, api) {
@@ -142,21 +155,27 @@ async function groupCommand(message, api, config, store, username) {
   const chat = message.chat.id;
   const admin = message.from.id;
   if (command !== "chatid" && chat !== config.modChatId) return;
-  const say = (text, buttons) => api("sendMessage", {
+  const say = (text, buttons, entities) => api("sendMessage", {
     chat_id: chat, text,
     ...(buttons && { reply_markup: { inline_keyboard: buttons } }),
+    ...(entities && { entities }),
     ...(message.is_topic_message ? { message_thread_id: message.message_thread_id } : {}),
     link_preview_options: { is_disabled: true }
   });
+  const sayAbout = ({ label, url }, title, detail) => say(`${title}\n${label}\n${detail}`, undefined, [
+    { type: "bold", offset: 0, length: title.length },
+    ...(url ? [{ type: "text_link", offset: title.length + 1, length: label.length, url }] : [])
+  ]);
 
   try {
     const actor = await api("getChatMember", { chat_id: chat, user_id: admin });
     if (!isAdmin(actor)) return;
     if (command === "chatid") return say(`ID этого чата: ${chat}`);
-    if (config.disabledCommands?.has(command)) return say("Эта команда отключена в настройках Лиса.");
+    if (config.disabledCommands?.has(command)) return say("Эта команда отключена в настройках Инея.");
     const argument = match[3]?.trim() ?? "";
     if (command === "xp") {
-      const { user, remainder } = targetFrom(message, argument);
+      const target = targetFrom(message, argument);
+      const { user, remainder } = target;
       const match = remainder?.match(/^(\d+)\s+([\s\S]+)$/);
       const points = Number(match?.[1]);
       const reason = match?.[2].trim();
@@ -169,11 +188,11 @@ async function groupCommand(message, api, config, store, username) {
       if (recipient.user?.is_bot || !["creator", "administrator", "member", "restricted"].includes(recipient.status) ||
           (recipient.status === "restricted" && !recipient.is_member)) return say("Начислять опыт можно участникам этой группы.");
       if (!store.grantExperience(chat, message.message_id, user, admin, points, reason)) return;
-      return say(`Начислено ${points} опыта. Причина появится в профиле участника.`);
+      return sayAbout(moderatorSubject(target, recipient), "🐾 Опыт начислен", `+${points} опыта. Причина появится в профиле.`);
     }
     if (command === "modpoll") {
       const poll = store.currentPoll();
-      if (!poll) return say("Сейчас нет открытых опросов. Открой голосование через /poll_admin в личном чате с Лисом.");
+      if (!poll) return say("Сейчас нет открытых опросов. Открой голосование через /poll_admin в личном чате с Инеем.");
       return say(`Открыт опрос\n\n${poll.title}`, [[
         { text: "Проголосовать", url: pollLink(username, poll.id) }
       ]]);
@@ -198,7 +217,7 @@ async function groupCommand(message, api, config, store, username) {
       ].join("\n"));
     }
     if (command === "modrules") {
-      if (config.gate && config.gate !== "chat") return say("Допуск управляется настройками Лиса. Измени режим в окне запуска.");
+      if (config.gate && config.gate !== "chat") return say("Допуск управляется настройками Инея. Измени режим в окне запуска.");
       const url = argument === "off" ? null : rulesUrl(argument);
       if (argument !== "off" && !url) return say("Используй /modrules <HTTPS-ссылка> или /modrules off.");
       if (rules?.rules_url !== url) store.setRules(chat, url);
@@ -206,7 +225,7 @@ async function groupCommand(message, api, config, store, username) {
     }
     if (command === "modinvite") {
       if (!rules?.rules_url) return say("Сначала настрой правила через /modrules.");
-      const invite = await api("createChatInviteLink", { chat_id: chat, name: "Лис · допуск", creates_join_request: true });
+      const invite = await api("createChatInviteLink", { chat_id: chat, name: "Иней · допуск", creates_join_request: true });
       try {
         await api("sendMessage", { chat_id: admin, text: `Ссылка для приглашения с заявкой:\n${invite.invite_link}` });
       } catch (error) {
@@ -218,16 +237,27 @@ async function groupCommand(message, api, config, store, username) {
 
     const target = targetFrom(message, argument);
     if (!target.user) return say("Ответь на сообщение участника или укажи его числовой ID.");
-    if (command === "warns") return say(`Предупреждений у ${target.user}: ${store.warns(chat, target.user)}.`);
-    const member = await api("getChatMember", { chat_id: chat, user_id: target.user });
+    const member = await api("getChatMember", { chat_id: chat, user_id: target.user }).catch(error => {
+      if (command === "warns" && [400, 403].includes(error.code)) return null;
+      throw error;
+    });
+    const subject = moderatorSubject(target, member);
+    if (command === "warns") {
+      const count = store.warns(chat, target.user);
+      return sayAbout(subject, "📋 Предупреждения", count ? `Активных предупреждений — ${count}.` : "Активных предупреждений нет.");
+    }
     if (isAdmin(member) || member.user?.is_bot) return say("Эта команда применяется только к обычным участникам.");
 
     if (command === "modexempt" || command === "modunexempt") {
       store.setExempt(chat, target.user, command === "modexempt");
-      return say(command === "modexempt" ? "Участник добавлен в исключения допуска." : "Исключение из допуска снято.");
+      return command === "modexempt"
+        ? sayAbout(subject, "🔑 Исключение из допуска", "Иней сможет одобрить заявку без нового подтверждения правил.")
+        : sayAbout(subject, "📖 Исключение снято", "При новой заявке действуют обычные правила допуска.");
     }
     if (store.modAction(chat, message.message_id)) return;
-    if (command === "unwarn" && !store.warns(chat, target.user)) return say("У участника нет предупреждений.");
+    if (command === "unwarn" && !store.warns(chat, target.user)) {
+      return sayAbout(subject, "📋 Предупреждения", "Активных предупреждений нет.");
+    }
     if (["mute", "unmute", "kick"].includes(command) && message.chat.type !== "supergroup") {
       return say("Эта команда доступна в супергруппе.");
     }
@@ -245,25 +275,32 @@ async function groupCommand(message, api, config, store, username) {
       return say("Добавь причину наказания после команды.");
     }
     if (command === "kick" && !["member", "restricted"].includes(member.status)) {
-      return say("Исключить можно только участника группы.");
+      return sayAbout(subject, "🚪 Исключение из группы", "Исключить можно только участника группы.");
     }
-    if (command === "unmute" && member.status !== "restricted") return say("У участника нет индивидуальных ограничений.");
+    if (command === "unmute" && member.status !== "restricted") {
+      return sayAbout(subject, "🔊 Ограничения на сообщения", "Индивидуальных ограничений нет.");
+    }
     const payload = { chat_id: chat, user_id: target.user };
     const autoMute = command === "warn" && message.chat.type === "supergroup" && member.status === "member" &&
       config.warnThreshold > 0 && store.warns(chat, target.user) + 1 === config.warnThreshold;
     await applyGroupAction(autoMute ? "mute" : command, autoMute ? { minutes: config.warningMute } : target, payload, api);
     store.recordModAction(chat, message.message_id, target.user, admin, command, target.remainder.slice(0, 500));
-    if (command === "warn") return say(`Предупреждение записано. Всего у ${target.user}: ${store.warns(chat, target.user)}.` +
-      (autoMute ? ` Достигнут порог предупреждений. Мут на ${config.warningMute} мин.` : ""));
-    if (command === "unwarn") return say(`Одно предупреждение снято. Осталось: ${store.warns(chat, target.user)}.`);
+    if (command === "warn") return sayAbout(subject, "🦊 Предупреждение",
+      `Активных предупреждений — ${store.warns(chat, target.user)}.` +
+      (autoMute ? `\nДостигнут порог. Автомут на ${config.warningMute} мин.` : ""));
+    if (command === "unwarn") return sayAbout(subject, "🌿 Предупреждение снято",
+      `Осталось предупреждений — ${store.warns(chat, target.user)}.`);
     const status = {
-      mute: `Мут на ${target.minutes} мин.`, unmute: "Ограничения сняты.", ban: "Участник заблокирован.",
-      unban: "Блокировка снята.", kick: "Участник исключён. Повторный вход возможен через минуту."
+      mute: ["🔇 Мут", `Срок — ${target.minutes} мин.`],
+      unmute: ["🔊 Мут снят", "Можно снова писать в чате."],
+      ban: ["⛔ Блокировка", "Вход в группу закрыт."],
+      unban: ["🔓 Блокировка снята", "Можно снова вступить в группу."],
+      kick: ["🚪 Исключение из группы", "Можно вернуться через минуту."]
     };
-    return say(status[command]);
+    return sayAbout(subject, ...status[command]);
   } catch (error) {
     if (![400, 403].includes(error.code)) throw error;
-    return say("Telegram отклонил запрос. Проверь права Лиса и доступность личного чата с ботом.");
+    return say("Telegram отклонил запрос. Проверь права Инея и доступность личного чата с ботом.");
   }
 }
 
