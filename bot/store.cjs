@@ -10,7 +10,7 @@ function openStore(filename) {
   try {
     db.exec("PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; BEGIN IMMEDIATE;");
     const { user_version: version } = db.prepare("PRAGMA user_version").get();
-    if (version > 8) throw new Error("База создана более новой версией Лиса.");
+    if (version > 9) throw new Error("База создана более новой версией Инея.");
     if (!version) db.exec(`
       CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY,
@@ -263,6 +263,26 @@ function openStore(filename) {
       CREATE INDEX mascot_activity_day ON mascot_activity(day);
       PRAGMA user_version = 8;
     `);
+    if (version < 9) {
+      db.exec(`
+        ALTER TABLE moderation_actions ADD COLUMN warning_expires_at INTEGER;
+        ALTER TABLE moderation_actions ADD COLUMN warning_removed_at INTEGER;
+        UPDATE moderation_actions SET warning_expires_at = created_at + ${7 * dayMs} WHERE action = 'warn';
+        CREATE INDEX moderation_active_warnings ON moderation_actions(chat_id, target_id, warning_expires_at)
+          WHERE action = 'warn' AND warning_removed_at IS NULL;
+      `);
+      // Reconstruct which warning each earlier /unwarn removed before warnings had a deadline.
+      const removals = db.prepare(`SELECT chat_id, target_id, created_at, message_id FROM moderation_actions
+        WHERE action = 'unwarn' ORDER BY created_at, message_id`).all();
+      const remove = db.prepare(`UPDATE moderation_actions SET warning_removed_at = ? WHERE rowid = (
+        SELECT rowid FROM moderation_actions WHERE chat_id = ? AND target_id = ? AND action = 'warn'
+          AND warning_removed_at IS NULL AND (created_at, message_id) < (?, ?)
+        ORDER BY created_at DESC, message_id DESC LIMIT 1)`);
+      for (const { chat_id, target_id, created_at, message_id } of removals) {
+        remove.run(created_at, chat_id, target_id, created_at, message_id);
+      }
+      db.exec("PRAGMA user_version = 9;");
+    }
     db.exec("COMMIT;");
   } catch (error) {
     db.close();
@@ -300,6 +320,12 @@ function openStore(filename) {
 
   function join(user) {
     run("INSERT OR IGNORE INTO users VALUES (?, ?)", user, Date.now());
+  }
+
+  function warningStatus(chat, user, now) {
+    return get(`SELECT COUNT(*) AS count, MIN(warning_expires_at) AS nextExpiry
+      FROM moderation_actions WHERE chat_id = ? AND target_id = ? AND action = 'warn'
+        AND warning_removed_at IS NULL AND warning_expires_at > ?`, chat, user, now);
   }
 
   return {
@@ -634,13 +660,26 @@ function openStore(filename) {
         run("DELETE FROM moderation_reports WHERE created_at < ? OR resolved_at < ?", now - 30 * dayMs, now - 7 * dayMs);
       });
     },
-    recordModAction(chat, message, target, moderator, action, reason) {
-      run("INSERT OR IGNORE INTO moderation_actions VALUES (?, ?, ?, ?, ?, ?, ?)",
-        chat, message, target, moderator, action, reason, Date.now());
+    recordModAction(chat, message, target, moderator, action, reason, now = Date.now(), warningExpiresAt = now + 7 * dayMs) {
+      const record = () => run(`INSERT OR IGNORE INTO moderation_actions
+        (chat_id, message_id, target_id, moderator_id, action, reason, created_at, warning_expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      chat, message, target, moderator, action, reason, now, action === "warn" ? warningExpiresAt : null).changes > 0;
+      if (action !== "unwarn") return record();
+      return transaction(() => {
+        if (get("SELECT 1 FROM moderation_actions WHERE chat_id = ? AND message_id = ?", chat, message)) return false;
+        const removed = run(`UPDATE moderation_actions SET warning_removed_at = ? WHERE rowid = (
+          SELECT rowid FROM moderation_actions WHERE chat_id = ? AND target_id = ? AND action = 'warn'
+            AND warning_removed_at IS NULL AND warning_expires_at > ?
+          ORDER BY created_at DESC, message_id DESC LIMIT 1)`, now, chat, target, now);
+        return removed.changes > 0 && record();
+      });
     },
-    warns(chat, user) {
-      return get(`SELECT COALESCE(SUM(CASE action WHEN 'warn' THEN 1 ELSE -1 END), 0) AS total
-        FROM moderation_actions WHERE chat_id = ? AND target_id = ? AND action IN ('warn', 'unwarn')`, chat, user).total;
+    warningStatus(chat, user, now = Date.now()) {
+      return warningStatus(chat, user, now);
+    },
+    warns(chat, user, now = Date.now()) {
+      return warningStatus(chat, user, now).count;
     },
     stats(stepCount) {
       return get(`SELECT

@@ -52,6 +52,7 @@ function communitySettings(env, commands, modChatId, rulesUrl) {
     commandMenu, disabledCommands, gate,
     defaultMute: integerSetting(env, "TELEGRAM_DEFAULT_MUTE_MIN", 60, 1, 10080),
     warnThreshold: integerSetting(env, "TELEGRAM_WARN_THRESHOLD", 0, 0, 100),
+    warningDays: integerSetting(env, "TELEGRAM_WARN_TTL_DAYS", 7, 1, 365),
     warningMute: integerSetting(env, "TELEGRAM_WARN_MUTE_MIN", 60, 1, 10080),
     requireReason: choiceSetting(env, "TELEGRAM_REQUIRE_MOD_REASON", "off", ["off", "on"]) === "on",
     xpPerMessage: integerSetting(env, "TELEGRAM_MESSAGE_XP", 2, 0, 20),

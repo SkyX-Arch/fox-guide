@@ -2,6 +2,10 @@
 
 const assert = require("node:assert/strict");
 const { generateKeyPairSync } = require("node:crypto");
+const { mkdtempSync, rmSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { DatabaseSync } = require("node:sqlite");
 const { test } = require("node:test");
 const { handleUpdate, readConfig } = require("./bot.cjs");
 const { openStore } = require("./store.cjs");
@@ -428,6 +432,69 @@ test("настройки санкций применяют срок и поро�
   await bot.send(bot.makeText(99, "/ban 12 Причина"));
   assert.match(bot.last().params.text, /отключена/);
   assert.equal(bot.actions.some(call => call.method === "banChatMember"), false);
+});
+
+test("предупреждения истекают и считаются до автомута, а мут принимает часы и дни", async t => {
+  const bot = fixture(t, { ...config, warnThreshold: 3, warningDays: 2, warningMute: 75 });
+  let now = Date.parse("2026-12-11T08:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const mutableUntil = () => bot.actions.filter(({ method }) => method === "restrictChatMember").at(-1)?.params.until_date;
+  const command = text => bot.send(bot.makeText(99, text));
+  await command("/warn 11 Первая причина");
+  assert.match(bot.last().params.text, /До автомута — 2 предупреждения/);
+  assert.match(bot.last().params.text, /Ближайшее снятие .*через 2 д\./);
+  const firstExpiry = bot.store.warningStatus(chat, 11).nextExpiry;
+  assert.equal(firstExpiry, now + 2 * 86400000);
+  now += 60 * 60000;
+  await command("/warn 11 Вторая причина");
+  assert.match(bot.last().params.text, /До автомута — 1 предупреждение/);
+  now = firstExpiry;
+  await command("/warns 11");
+  assert.match(bot.last().params.text, /Активных предупреждений — 1/);
+  assert.match(bot.last().params.text, /через 1 ч\./);
+  await command("/warn 11 Третья причина");
+  assert.equal(mutableUntil(), undefined);
+  await command("/warn 11 Четвёртая причина");
+  assert.match(bot.last().params.text, /Автомут на 1 ч\. 15 мин\./);
+  assert.equal(mutableUntil(), Math.floor(now / 1000) + 75 * 60);
+  await command("/unwarn 11");
+  assert.match(bot.last().params.text, /Активных предупреждений — 2/);
+  assert.match(bot.last().params.text, /До автомута — 1 предупреждение/);
+  for (const [duration, minutes] of [["30м", 30], ["2ч30м", 150], ["2 ч", 120], ["1д", 1440], ["15", 15]]) {
+    await command(`/mute 12 ${duration} Причина`);
+    assert.equal(mutableUntil(), Math.floor(now / 1000) + minutes * 60);
+    assert.match(bot.last().params.text, /До \d/);
+  }
+  const last = mutableUntil();
+  await command("/mute 12 8д");
+  assert.equal(mutableUntil(), last);
+  assert.match(bot.last().params.text, /до 7 дней/);
+});
+
+test("миграция сохраняет историю снятий и назначает старым варнам срок от выдачи", t => {
+  const folder = mkdtempSync(join(tmpdir(), "inei-warning-test-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const path = join(folder, "legacy.sqlite");
+  openStore(path).close();
+  const base = Date.parse("2026-12-01T10:00:00Z");
+  const legacy = new DatabaseSync(path);
+  legacy.exec(`DROP INDEX moderation_active_warnings;
+    ALTER TABLE moderation_actions DROP COLUMN warning_expires_at;
+    ALTER TABLE moderation_actions DROP COLUMN warning_removed_at;
+    PRAGMA user_version=8;`);
+  const insert = legacy.prepare("INSERT INTO moderation_actions VALUES (?, ?, ?, ?, ?, '', ?)");
+  insert.run(chat, 1, 11, 99, "warn", base);
+  insert.run(chat, 2, 11, 99, "warn", base + 100);
+  insert.run(chat, 3, 11, 99, "unwarn", base + 100);
+  insert.run(chat, 4, 12, 99, "warn", base);
+  legacy.close();
+  const current = openStore(path);
+  try {
+    assert.deepEqual({ ...current.warningStatus(chat, 11, base + 1000) }, { count: 1, nextExpiry: base + 7 * 86400000 });
+    assert.equal(current.warns(chat, 11, base + 7 * 86400000), 0);
+    assert.equal(current.warns(chat, 12, base + 1000), 1);
+    assert.ok(current.modAction(chat, 3));
+  } finally { current.close(); }
 });
 
 test("модерация ограничена одной группой и реальными правами Telegram", async t => {

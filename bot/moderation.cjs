@@ -32,6 +32,9 @@ const permissions = [
 
 const can = (member, permission) => member.status === "creator" || Boolean(member[permission]);
 const unixNow = () => Math.floor(Date.now() / 1000);
+const minuteMs = 60000;
+const dayMs = 1440 * minuteMs;
+const muteUnits = { м: 1, мин: 1, m: 1, ч: 60, h: 60, д: 1440, d: 1440 };
 
 function rulesUrl(text) {
   const url = URL.parse(text);
@@ -128,7 +131,45 @@ function moderatorSubject(target, member) {
   return { label, url };
 }
 
-async function applyGroupAction(command, target, payload, api) {
+function muteTime(token) {
+  if (/^[+-]?\d+$/.test(token)) return Number(token);
+  if (/^(?:\d+(?:мин|[мчдmhd]))+$/iu.test(token)) {
+    let minutes = 0;
+    for (const [, value, unit] of token.toLowerCase().matchAll(/(\d+)(мин|[мчдmhd])/gu)) {
+      minutes += Number(value) * muteUnits[unit];
+    }
+    return minutes;
+  }
+  return /^[+-]?\d+(?:[.,]\d+)?(?:мин|[мчдmhd])/iu.test(token) ? NaN : null;
+}
+
+function durationLabel(minutes) {
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor(minutes / 60) % 24;
+  const rest = minutes % 60;
+  return [days && `${days} д.`, hours && `${hours} ч.`, rest && `${rest} мин.`].filter(Boolean).join(" ");
+}
+
+function moderationDate(timestamp, config) {
+  return new Intl.DateTimeFormat("ru", {
+    timeZone: config.timeZone, dateStyle: "medium", timeStyle: "short"
+  }).format(timestamp);
+}
+
+function warningDetails({ count, nextExpiry }, config, canMute, now) {
+  const threshold = config.warnThreshold;
+  const remaining = Math.max(0, threshold - count);
+  const warningWord = { one: "предупреждение", few: "предупреждения", many: "предупреждений" };
+  const goal = !threshold ? "Автомут выключен."
+    : !canMute ? "Автомут доступен в супергруппе."
+    : !remaining ? `Порог автомута достигнут (${count}/${threshold}).`
+    : `До автомута — ${remaining} ${warningWord[new Intl.PluralRules("ru").select(remaining)]}.`;
+  const next = nextExpiry === null ? "" : `Ближайшее снятие — ${moderationDate(nextExpiry, config)} ` +
+    `(через ${durationLabel(Math.max(1, Math.ceil((nextExpiry - now) / minuteMs)))}).`;
+  return [count ? `Активных предупреждений — ${count}.` : "Активных предупреждений нет.", goal, next].filter(Boolean).join("\n");
+}
+
+async function applyGroupAction(command, untilDate, payload, api) {
   if (command === "ban") await api("banChatMember", payload);
   if (command === "kick") await api("banChatMember", { ...payload, until_date: unixNow() + 60 });
   if (command === "unban") await api("unbanChatMember", { ...payload, only_if_banned: true });
@@ -138,7 +179,7 @@ async function applyGroupAction(command, target, payload, api) {
       ...payload,
       permissions: Object.fromEntries(permissions.map(name => [name, lift])),
       use_independent_chat_permissions: true,
-      ...(lift ? {} : { until_date: unixNow() + target.minutes * 60 })
+      ...(lift ? {} : { until_date: untilDate })
     });
   }
 }
@@ -207,7 +248,8 @@ async function groupCommand(message, api, config, store, username) {
       return say([
         `Допуск по правилам: ${rules?.rules_url ? `включён · версия ${rules.revision}` : "выключен"}`,
         "Настройка: /modrules <HTTPS-ссылка> · /modrules off · /modinvite",
-        "Санкции: /warn · /warns · /unwarn · /mute [минуты] · /unmute · /ban · /unban · /kick",
+        "Санкции: /warn · /warns · /unwarn · /mute [срок] · /unmute · /ban · /unban · /kick",
+        `Срок предупреждения — ${config.warningDays ?? 7} д. Для мута можно указать, например, 30м или 2ч30м.`,
         `Мут по умолчанию: ${config.defaultMute ?? 60} мин. Автомут: ${config.warnThreshold ? `после ${config.warnThreshold} предупреждений на ${config.warningMute} мин.` : "выключен"}`,
         "Интерактив: /modpoll — поделиться открытым опросом · /xp <баллы> <причина>",
         "Анонимные жалобы: /reports",
@@ -242,9 +284,12 @@ async function groupCommand(message, api, config, store, username) {
       throw error;
     });
     const subject = moderatorSubject(target, member);
+    const now = Date.now();
+    const supergroup = message.chat.type === "supergroup";
+    const warnings = () => store.warningStatus(chat, target.user, now);
+    const describeWarnings = () => warningDetails(warnings(), config, supergroup, now);
     if (command === "warns") {
-      const count = store.warns(chat, target.user);
-      return sayAbout(subject, "📋 Предупреждения", count ? `Активных предупреждений — ${count}.` : "Активных предупреждений нет.");
+      return sayAbout(subject, "📋 Предупреждения", describeWarnings());
     }
     if (isAdmin(member) || member.user?.is_bot) return say("Эта команда применяется только к обычным участникам.");
 
@@ -255,20 +300,21 @@ async function groupCommand(message, api, config, store, username) {
         : sayAbout(subject, "📖 Исключение снято", "При новой заявке действуют обычные правила допуска.");
     }
     if (store.modAction(chat, message.message_id)) return;
-    if (command === "unwarn" && !store.warns(chat, target.user)) {
-      return sayAbout(subject, "📋 Предупреждения", "Активных предупреждений нет.");
-    }
-    if (["mute", "unmute", "kick"].includes(command) && message.chat.type !== "supergroup") {
+    if (["mute", "unmute", "kick"].includes(command) && !supergroup) {
       return say("Эта команда доступна в супергруппе.");
     }
 
     if (command === "mute") {
       const [duration] = target.remainder.split(/\s+/, 1);
+      const separated = target.remainder.match(/^([+-]?\d+)\s+(мин|[мчдmhd])(?=\s|$)/iu);
       target.minutes = config.defaultMute ?? 60;
-      if (/^[+-]?\d+$/.test(duration)) {
-        target.minutes = Number(duration);
-        if (target.minutes < 1 || target.minutes > 10080) return say("Укажи длительность мута от 1 до 10 080 минут.");
-        target.remainder = target.remainder.slice(duration.length).trim();
+      const minutes = muteTime(separated ? separated[1] + separated[2] : duration);
+      if (minutes !== null) {
+        if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 10080) {
+          return say("Укажи длительность мута от 1 минуты до 7 дней. Например, 30м, 2ч30м или 1д.");
+        }
+        target.minutes = minutes;
+        target.remainder = target.remainder.slice((separated?.[0] ?? duration).length).trim();
       }
     }
     if (config.requireReason && ["warn", "mute", "ban", "kick"].includes(command) && !target.remainder) {
@@ -281,17 +327,23 @@ async function groupCommand(message, api, config, store, username) {
       return sayAbout(subject, "🔊 Ограничения на сообщения", "Индивидуальных ограничений нет.");
     }
     const payload = { chat_id: chat, user_id: target.user };
-    const autoMute = command === "warn" && message.chat.type === "supergroup" && member.status === "member" &&
-      config.warnThreshold > 0 && store.warns(chat, target.user) + 1 === config.warnThreshold;
-    await applyGroupAction(autoMute ? "mute" : command, autoMute ? { minutes: config.warningMute } : target, payload, api);
-    store.recordModAction(chat, message.message_id, target.user, admin, command, target.remainder.slice(0, 500));
+    const autoMute = command === "warn" && supergroup && member.status === "member" &&
+      config.warnThreshold > 0 && warnings().count + 1 === config.warnThreshold;
+    const untilDate = autoMute || command === "mute"
+      ? unixNow() + (autoMute ? config.warningMute : target.minutes) * 60 : undefined;
+    await applyGroupAction(autoMute ? "mute" : command, untilDate, payload, api);
+    const expiry = now + (config.warningDays ?? 7) * dayMs;
+    const recorded = store.recordModAction(chat, message.message_id, target.user, admin, command,
+      target.remainder.slice(0, 500), now, expiry);
+    if (!recorded && command === "unwarn") return sayAbout(subject, "📋 Предупреждения", describeWarnings());
+    if (!recorded) return;
     if (command === "warn") return sayAbout(subject, "🦊 Предупреждение",
-      `Активных предупреждений — ${store.warns(chat, target.user)}.` +
-      (autoMute ? `\nДостигнут порог. Автомут на ${config.warningMute} мин.` : ""));
-    if (command === "unwarn") return sayAbout(subject, "🌿 Предупреждение снято",
-      `Осталось предупреждений — ${store.warns(chat, target.user)}.`);
+      `Срок нового предупреждения — до ${moderationDate(expiry, config)}.\n${describeWarnings()}` +
+      (autoMute ? `\nАвтомут на ${durationLabel(config.warningMute)} До ${moderationDate(untilDate * 1000, config)}.` : ""));
+    if (command === "unwarn") return sayAbout(subject, "🌿 Предупреждение снято", describeWarnings());
+    if (command === "mute") return sayAbout(subject, "🔇 Мут",
+      `Срок — ${durationLabel(target.minutes)} До ${moderationDate(untilDate * 1000, config)}.`);
     const status = {
-      mute: ["🔇 Мут", `Срок — ${target.minutes} мин.`],
       unmute: ["🔊 Мут снят", "Можно снова писать в чате."],
       ban: ["⛔ Блокировка", "Вход в группу закрыт."],
       unban: ["🔓 Блокировка снята", "Можно снова вступить в группу."],

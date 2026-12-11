@@ -39,6 +39,7 @@ PAGES = {
         "TELEGRAM_GATE_MODE": ("Допуск по правилам", "chat"),
         "TELEGRAM_DEFAULT_MUTE_MIN": ("Мут без указанного времени · мин", "60"),
         "TELEGRAM_WARN_THRESHOLD": ("Порог предупреждений · 0 без автомута", "0"),
+        "TELEGRAM_WARN_TTL_DAYS": ("Срок предупреждения · дни", "7"),
         "TELEGRAM_WARN_MUTE_MIN": ("Автомут · мин", "60"),
         "TELEGRAM_REQUIRE_MOD_REASON": ("Требовать причину наказания", "off"),
     },
