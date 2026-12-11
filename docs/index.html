@@ -45,7 +45,17 @@
     </span>
     <div><a href="#contact">Связь с командой</a><a href="https://t.me/foxguide_bot" id="footer-bot">Иней в Telegram</a></div>
   </footer>
-  <p id="notice" class="notice" role="status"></p>
+  <div id="notice" class="notice" hidden>
+    <span class="notice-inei" aria-hidden="true" hidden>
+      <img src="mascot.webp" width="1254" height="1254" alt="">
+    </span>
+    <div>
+      <p id="notice-message" aria-hidden="true"></p>
+      <a class="text-link notice-saved" href="#saved" hidden>Открыть сохранённое <span aria-hidden="true">→</span></a>
+    </div>
+    <button type="button" class="notice-dismiss" aria-label="Закрыть подсказку" hidden>×</button>
+  </div>
+  <p id="notice-status" class="notice-status" role="status"></p>
   <noscript>Для работы лиса включи JavaScript в браузере.</noscript>
 </body>
 </html>

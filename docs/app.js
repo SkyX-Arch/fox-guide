@@ -2,6 +2,11 @@
 
 const main = document.querySelector("#main");
 const notice = document.querySelector("#notice");
+const noticeMessage = notice.querySelector("#notice-message");
+const noticeStatus = document.querySelector("#notice-status");
+const noticePortrait = notice.querySelector(".notice-inei");
+const noticeSaved = notice.querySelector(".notice-saved");
+const noticeDismiss = notice.querySelector(".notice-dismiss");
 let topic = "";
 let noticeTimer;
 let connectionState = (launchTicket || foxConfig.apiOrigin) && location.protocol === "https:" ? "connecting" : "chat";
@@ -18,10 +23,25 @@ let pollWrite = false;
 let pollVersion = 0;
 let pollError = "";
 
-function notify(message) {
+function dismissNotice() {
   clearTimeout(noticeTimer);
-  notice.textContent = message;
-  noticeTimer = setTimeout(() => { notice.textContent = ""; }, 4000);
+  notice.hidden = true;
+  notice.removeAttribute("data-reaction");
+  noticeMessage.textContent = "";
+  noticeStatus.textContent = "";
+}
+
+function notify(message, reaction = "") {
+  dismissNotice();
+  noticePortrait.hidden = !reaction;
+  noticeSaved.hidden = reaction !== "saved";
+  noticeDismiss.hidden = reaction !== "saved";
+  notice.hidden = false;
+  noticeMessage.textContent = message;
+  noticeStatus.textContent = message;
+  if (reaction === "vote") void noticePortrait.offsetWidth;
+  notice.dataset.reaction = reaction;
+  if (reaction !== "saved") noticeTimer = setTimeout(dismissNotice, 4000);
 }
 
 const arrow = '<span class="arrow" aria-hidden="true">→</span>';
@@ -332,7 +352,8 @@ async function syncPoll(choice) {
     remotePoll = poll;
     pollError = "";
     if (voting) {
-      notify(closedWhileVoting ? "Опрос завершился. Здесь его результаты." : "Ответ сохранён.");
+      if (closedWhileVoting) notify("Опрос завершился. Здесь его результаты.");
+      else if (poll?.choice === choice) notify("Ответ сохранён. Спасибо!", "vote");
       if (!closedWhileVoting) void syncBookmarks();
     }
   } catch (error) {
@@ -538,7 +559,9 @@ async function syncBookmarks(method = "GET", id) {
       if (method === "GET") remoteProfile = profile;
       else if (remoteProfile) remoteProfile.bookmarks = remoteSaves.length;
       connectionState = "online";
-      if (method !== "GET") notify(method === "PUT" ? "Материал сохранён в Telegram." : "Закладка удалена.");
+      if (method === "PUT" && remoteSaves.includes(id)) {
+        notify("Сохранил! Статья ждёт тебя в разделе «Сохранённое».", "saved");
+      } else if (method === "DELETE" && !remoteSaves.includes(id)) notify("Закладка удалена.");
     } else {
       connectionState = "chat";
     }
@@ -631,7 +654,12 @@ document.querySelector(".skip").addEventListener("click", event => {
   main.focus();
 });
 document.querySelector("#footer-bot").href = botLink();
+noticeDismiss.addEventListener("click", () => {
+  dismissNotice();
+  main.focus({ preventScroll: true });
+});
 window.addEventListener("hashchange", () => {
+  if (notice.dataset.reaction === "saved") dismissNotice();
   render(true);
   if (["polls", "home"].includes(currentRoute()[0])) void syncPoll();
 });

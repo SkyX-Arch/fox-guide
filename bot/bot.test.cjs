@@ -90,8 +90,8 @@ test("прогресс и закладки сохраняются после п�
   assert.equal(await bot.text(11, "/start@DifferentBot"), undefined);
   assert.equal((await bot.press(11, "step:rules")).buttons[0].url, config.rulesUrl);
   for (const step of ["rules", "pick", "say_hi", "rules"]) await bot.press(11, `step_done:${step}`);
-  await bot.press(11, "save:a-pause");
-  await bot.press(11, "save:a-pause");
+  assert.match((await bot.press(11, "save:a-pause")).text, /Сохранил!.*Моих закладках.*\/saved/);
+  assert.doesNotMatch((await bot.press(11, "save:a-pause")).text, /Сохранил!/);
   bot.restart();
   assert.match((await bot.text(11, "/onboarding")).text, /3 из 3/);
   assert.match((await bot.text(12, "/onboarding")).text, /0 из 3/);
@@ -118,9 +118,10 @@ test("команда создаёт встречу, участники запи�
   const event = bot.store.events(0, 8)[0].id;
   const before = await bot.press(11, `event:${event}`);
   assert.equal(before.buttons.some(button => button.url), false);
-  await bot.press(11, `event_join:${event}`);
+  assert.match((await bot.press(11, `event_join:${event}`)).text, /Увидимся!/);
   const joined = await bot.press(11, `event_join:${event}`);
   assert.match(joined.text, /Ты записан\. Записалось: 1/);
+  assert.doesNotMatch(joined.text, /Увидимся!/);
   assert.ok(joined.buttons.some(button => button.url === "https://example.invalid/meeting"));
   await bot.press(12, `event_join:${event}`);
   await bot.press(12, `event_leave:${event}`);
@@ -131,7 +132,7 @@ test("команда создаёт встречу, участники запи�
   assert.match((await bot.press(99, `event_confirm_cancel:${event}`)).text, /Отменить встречу/);
   assert.match((await bot.press(99, `event_cancel:${event}`)).text, /Встреча отменена/);
   assert.match((await bot.text(11, "/my_events")).buttons[0].text, /^Отменена/);
-  assert.doesNotMatch((await bot.press(12, `event_join:${event}`)).text, /Ты записан/);
+  assert.doesNotMatch((await bot.press(12, `event_join:${event}`)).text, /Ты записан|Увидимся!/);
   assert.equal(bot.store.getEvent(event, 12).joined, 0);
   assert.match((await bot.text(11, "/events")).text, /встреч пока нет/);
 });

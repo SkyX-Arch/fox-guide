@@ -369,8 +369,8 @@ function openStore(filename) {
       return all("SELECT article FROM bookmarks WHERE user_id = ?", user).map(row => row.article);
     },
     saveArticle(user, article, save) {
-      if (save) run("INSERT OR IGNORE INTO bookmarks VALUES (?, ?)", user, article);
-      else run("DELETE FROM bookmarks WHERE user_id = ? AND article = ?", user, article);
+      if (save) return run("INSERT OR IGNORE INTO bookmarks VALUES (?, ?)", user, article).changes > 0;
+      return run("DELETE FROM bookmarks WHERE user_id = ? AND article = ?", user, article).changes > 0;
     },
     draft(user) {
       return get("SELECT kind FROM drafts WHERE user_id = ?", user)?.kind;
@@ -436,11 +436,10 @@ function openStore(filename) {
     },
     setRegistration(user, id, join) {
       if (join) {
-        run(`INSERT OR IGNORE INTO registrations
-          SELECT ?, id FROM events WHERE id = ? AND cancelled_at IS NULL AND starts_at > ?`, user, id, Date.now());
-      } else {
-        run("DELETE FROM registrations WHERE user_id = ? AND event_id = ?", user, id);
+        return run(`INSERT OR IGNORE INTO registrations
+          SELECT ?, id FROM events WHERE id = ? AND cancelled_at IS NULL AND starts_at > ?`, user, id, Date.now()).changes > 0;
       }
+      return run("DELETE FROM registrations WHERE user_id = ? AND event_id = ?", user, id).changes > 0;
     },
     cancelEvent(id) {
       const now = Date.now();

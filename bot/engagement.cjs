@@ -42,8 +42,9 @@ function pollPage({ store, user }, id, choice, notice = "") {
       ]
     };
   }
-  if (choice !== undefined && !store.voteInPoll(user, poll.id, choice)) {
-    notice = poll.state === "closed" ? "" : "Этот вариант недоступен.\n\n";
+  if (choice !== undefined) {
+    if (store.voteInPoll(user, poll.id, choice)) notice = "🦊 Иней кивает. Ответ сохранён.\n\n";
+    else notice = poll.state === "closed" ? "" : "Этот вариант недоступен.\n\n";
   }
   const voting = poll.state === "active";
   const results = pollSnapshot(store, user, poll);

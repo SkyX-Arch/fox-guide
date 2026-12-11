@@ -103,7 +103,7 @@ function displayDate(startsAt, config) {
   }).format(startsAt);
 }
 
-function eventCard(event, admin, config) {
+function eventCard(event, admin, config, registered = false) {
   const origin = admin ? back("admin_events", "← Управление встречами") : back("events", "← Встречи");
   if (!event) return screen("Встреча не найдена.", [origin]);
   const active = !event.cancelled_at && event.starts_at > Date.now();
@@ -119,7 +119,8 @@ function eventCard(event, admin, config) {
   }
   if (event.url && !event.cancelled_at && (event.joined || admin)) rows.push([link("Открыть ссылку встречи", event.url)]);
   rows.push(origin);
-  return screen(`${event.title}\n${date}\n\n${event.description}\n\n${state} Записалось: ${event.attendees}.`, rows);
+  const goodbye = registered ? "\n\n🦊 Увидимся!" : "";
+  return screen(`${event.title}\n${date}\n\n${event.description}\n\n${state} Записалось: ${event.attendees}.${goodbye}`, rows);
 }
 
 function eventList(page, offset, context) {
@@ -288,9 +289,11 @@ function showPage(name, context) {
     case "unsave": {
       const item = availableArticles(store, config).find(material => material.id === id);
       if (!item) return showPage("materials", context);
+      let confirmation;
       if (page !== "article") {
         store.join(user);
-        store.saveArticle(user, id, page === "save");
+        const changed = store.saveArticle(user, id, page === "save");
+        if (changed && page === "save") confirmation = "🦊 Сохранил! Статью можно найти в «Моих закладках» или через /saved.";
       }
       const saved = store.bookmarks(user).includes(id);
       const rows = [[saved ? button("✓ Убрать закладку", `unsave:${id}`) : button("Сохранить", `save:${id}`)]];
@@ -299,7 +302,7 @@ function showPage(name, context) {
         url.hash = `article/${item.id}`;
         rows.push([link("Читать полную статью", url.href)]);
       }
-      return screen([item.title, ...(item.body.length ? item.body : [item.summary]), item.prompt].filter(Boolean).join("\n\n"),
+      return screen([confirmation, item.title, ...(item.body.length ? item.body : [item.summary]), item.prompt].filter(Boolean).join("\n\n"),
         [...rows, back("saved", "← Мои закладки"), back("materials", "← Материалы")]);
     }
     case "question": {
@@ -320,12 +323,15 @@ function showPage(name, context) {
     case "event":
     case "admin_event":
     case "event_join":
-    case "event_leave":
+    case "event_leave": {
+      let registered = false;
       if (validId && (page === "event_join" || page === "event_leave")) {
         store.join(user);
-        store.setRegistration(user, number, page === "event_join");
+        const changed = store.setRegistration(user, number, page === "event_join");
+        registered = changed && page === "event_join";
       }
-      return eventCard(validId && store.getEvent(number, user), page === "admin_event", config);
+      return eventCard(validId && store.getEvent(number, user), page === "admin_event", config, registered);
+    }
     case "suggestions":
     case "inbox":
       return suggestions(page, offset, context);
