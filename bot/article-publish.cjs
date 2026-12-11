@@ -37,13 +37,14 @@ async function publishArticleToGit(remote, article, markdown) {
     const items = JSON.parse(encoded);
     const existing = items.find(item => item.id === article.id);
     if (existing) {
-      if (JSON.stringify(existing) !== JSON.stringify(article) || await readFile(join(repo, file), "utf8") !== markdown) {
+      const { publishedAt, ...metadata } = existing;
+      if (JSON.stringify(metadata) !== JSON.stringify(article) || await readFile(join(repo, file), "utf8") !== markdown) {
         throw new Error("Article ID already exists");
       }
       return;
     }
     await writeFile(join(repo, file), markdown, { flag: "wx" });
-    await writeFile(catalog, catalogFile([article, ...items]));
+    await writeFile(catalog, catalogFile([{ ...article, publishedAt: new Date().toISOString() }, ...items]));
     await git(repo, "add", "--", file, "docs/editorial.js");
     await git(repo, "-c", "user.name=Fox Guide", "-c", "user.email=fox-guide@users.noreply.github.com",
       "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", `Publish article ${article.id}`);

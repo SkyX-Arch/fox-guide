@@ -74,7 +74,7 @@ async function createBookmarkClient() {
       return result.saves;
     },
     async profile() {
-      const { profile, identity, mascot } = await (await request("/api/v1/profile")).json();
+      const { profile, identity, mascot, upcomingEvent } = await (await request("/api/v1/profile")).json();
       if (!profile || !["steps", "polls", "meetings", "bookmarks"].every(key => Number.isSafeInteger(profile[key]) && profile[key] >= 0)) {
         throw new Error("Статистика профиля недоступна.");
       }
@@ -86,7 +86,10 @@ async function createBookmarkClient() {
       ));
       const mascotMessages = Number.isInteger(mascot?.messages) && mascot.messages >= 0 && mascot.messages <= 8
         ? mascot.messages : undefined;
-      return { ...profile, ...experience, recentGrants, identity, mascotMessages };
+      const event = Number.isSafeInteger(upcomingEvent?.id) && upcomingEvent.id > 0 &&
+        Number.isSafeInteger(upcomingEvent.startsAt) && typeof upcomingEvent.title === "string" && upcomingEvent.title.trim()
+        ? upcomingEvent : null;
+      return { ...profile, ...experience, recentGrants, identity, mascotMessages, upcomingEvent: event };
     },
     async poll(id, choice) {
       const path = "/api/v1/polls";

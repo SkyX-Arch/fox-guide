@@ -11,7 +11,7 @@ const { openStore } = require("./store.cjs");
 const { handleUpdate, readConfig } = require("./bot.cjs");
 const { launchUrl } = require("./public-proxy.cjs");
 const { mascotKey } = require("./mascot.cjs");
-const { communityDay } = require("../docs/content.js");
+const { communityDay, welcomeSuggestion } = require("../docs/content.js");
 
 const config = readConfig({
   TELEGRAM_BOT_TOKEN: "123:test",
@@ -42,6 +42,49 @@ function request(handler, method, url, headers) {
   });
   return pending?.then ? pending.then(() => result) : result;
 }
+
+test("Иней предлагает один открытый опрос, свежий материал или ближайшую встречу", () => {
+  const now = Date.parse("2026-12-11T08:00:00Z");
+  const poll = { state: "active", title: "Опрос", choice: null };
+  const upcomingEvent = { id: 1, title: "Встреча", startsAt: now + 5000 };
+  const article = (id, time) => ({ id, title: id, source: `articles/${id}.md`, publishedAt: time });
+  const catalog = [
+    article("старый", "2026-11-15T08:00:00Z"), article("свежий", "2026-12-01T08:00:00Z"),
+    article("самый свежий", "2026-12-10T08:00:00Z"), article("будущий", "2026-12-12T08:00:00Z")
+  ];
+  assert.deepEqual(welcomeSuggestion({ now, poll, catalog, upcomingEvent }), { kind: "poll", title: "Опрос" });
+  assert.deepEqual(welcomeSuggestion({ now, poll: { ...poll, choice: 0 }, catalog, upcomingEvent }),
+    { kind: "article", id: "самый свежий", title: "самый свежий" });
+  assert.deepEqual(welcomeSuggestion({ now, poll: { ...poll, state: "closed" }, catalog: [catalog[0]], upcomingEvent }),
+    { kind: "event", id: 1, title: "Встреча" });
+  assert.equal(welcomeSuggestion({ now, catalog: [catalog[0]], upcomingEvent: { ...upcomingEvent, startsAt: now } }), null);
+});
+
+test("Mini App получает ближайшую встречу без ссылки и открывает её через бота", async t => {
+  const store = openStore(":memory:");
+  t.after(() => store.close());
+  const now = Date.now();
+  const create = (title, startsAt) => store.createEvent(99, title, {
+    title, startsAt, description: "Описание", url: "https://meeting.example.test/private"
+  });
+  const past = create("Прошедшая", now - 60000);
+  create("Поздняя", now + 120000);
+  store.cancelEvent(create("Отменённая", now + 30000));
+  const startsAt = now + 60000;
+  const id = create("Ближайшая", startsAt);
+  const handler = miniAppHandler(config, store);
+  const result = request(handler, "GET", "/api/v1/profile", { origin, authorization: `tma ${initData(11)}` });
+  assert.deepEqual(result.body.upcomingEvent, { id, title: "Ближайшая", startsAt });
+  let response;
+  const open = event => handleUpdate({
+    message: { text: `/start event_${event}`, chat: { type: "private", id: 11 }, from: { id: 11 } } },
+    async (method, params) => { assert.equal(method, "sendMessage"); response = params; }, config, store, "foxguide_bot");
+  await open(id);
+  assert.match(response.text, /^Ближайшая\n/);
+  assert.equal(response.reply_markup.inline_keyboard[0][0].callback_data, `event_join:${id}`);
+  await open(past);
+  assert.match(response.text, /^Ближайшие встречи/);
+});
 
 test("профиль показывает только подтверждённое имя, ник и допустимую аватарку", t => {
   const store = openStore(":memory:");

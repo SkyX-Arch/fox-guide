@@ -93,6 +93,8 @@ h1 { margin: 0; font-size: clamp(2.4rem, 4.7vw, 4.15rem); letter-spacing: -.067e
 .mascot-welcome { position: relative; z-index: 1; visibility: hidden; max-width: 100%; margin: -4px 0 0;
   padding: 8px 13px; border: 1px solid #7d98cf; border-radius: 15px; background: #24395e;
   color: #f0f5ff; font-size: .88rem; font-weight: 700; text-align: center; }
+.mascot-welcome p { margin: 0; line-height: 1.45; }
+.mascot-welcome a { margin-top: 8px; }
 .mascot-welcome::before { content: ""; position: absolute; top: -5px; left: calc(50% - 5px);
   width: 9px; height: 9px; border: solid #7d98cf; border-width: 1px 0 0 1px;
   background: inherit; transform: rotate(45deg); }

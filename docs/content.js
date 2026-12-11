@@ -39,7 +39,8 @@ const topics = ["Самопринятие", "Отношения", "Границ�
 
 const materials = [
   {
-    id: "inner-voice", source: "articles/inner-voice.md", topic: "Самопринятие", tone: "blue", title: "Как я разговариваю с собой",
+    id: "inner-voice", source: "articles/inner-voice.md", publishedAt: "2026-12-10T12:21:14+05:00",
+    topic: "Самопринятие", tone: "blue", title: "Как я разговариваю с собой",
     summary: "О привычке замечать тон, которым мы обращаемся к себе.",
     body: [
       "Вспомни небольшой промах за последние дни. Как прозвучала первая фраза, которую ты сказал себе? Можно записать её дословно.",
@@ -48,7 +49,8 @@ const materials = [
     prompt: "Какую из этих фраз тебе хотелось бы услышать в следующий раз?"
   },
   {
-    id: "being-close", source: "articles/being-close.md", topic: "Отношения", tone: "lavender", title: "Что для меня значит близость",
+    id: "being-close", source: "articles/being-close.md", publishedAt: "2026-12-10T12:21:14+05:00",
+    topic: "Отношения", tone: "lavender", title: "Что для меня значит близость",
     summary: "Попробуй назвать то, что помогает почувствовать себя рядом с другим человеком.",
     body: [
       "Вспомни разговор или момент, когда тебе было спокойно рядом с кем-то. Что сделал человек? Может быть, он дал тебе договорить, вспомнил важную деталь или просто побыл рядом.",
@@ -57,7 +59,8 @@ const materials = [
     prompt: "Как ты замечаешь, что тебе рядом с человеком спокойно?"
   },
   {
-    id: "a-pause", source: "articles/a-pause.md", topic: "Границы", tone: "mint", title: "Когда хочется взять паузу",
+    id: "a-pause", source: "articles/a-pause.md", publishedAt: "2026-12-10T12:21:14+05:00",
+    topic: "Границы", tone: "mint", title: "Когда хочется взять паузу",
     summary: "Три фразы на случай, когда нужно время, чтобы ответить.",
     body: [
       "Иногда на просьбу хочется ответить сразу, хотя решение ещё не созрело. В такой момент можно попросить время.",
@@ -109,6 +112,24 @@ function communityDay(date, timeZone = "Asia/Yekaterinburg") {
   return `${year}-${month}-${day}`;
 }
 
+function welcomeSuggestion({ poll, upcomingEvent, now = Date.now(), catalog = materials }) {
+  if (poll?.state === "active" && poll.choice === null) return { kind: "poll", title: poll.title };
+
+  const since = now - 14 * 24 * 60 * 60 * 1000;
+  let recent;
+  let publishedAt = since;
+  for (const article of catalog) {
+    const published = Date.parse(article.publishedAt);
+    if (article.source && published > publishedAt && published <= now) {
+      recent = article;
+      publishedAt = published;
+    }
+  }
+  if (recent) return { kind: "article", id: recent.id, title: recent.title };
+  if (upcomingEvent?.startsAt > now) return { kind: "event", id: upcomingEvent.id, title: upcomingEvent.title };
+  return null;
+}
+
 function today(date = new Date(), timeZone = "Asia/Yekaterinburg") {
   const day = Date.parse(communityDay(date, timeZone));
   const expandedSince = Date.UTC(2026, 11, 11);
@@ -121,5 +142,5 @@ function today(date = new Date(), timeZone = "Asia/Yekaterinburg") {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { mascotName, sections, topics, materials, communityDay, today };
+  module.exports = { mascotName, sections, topics, materials, communityDay, today, welcomeSuggestion };
 }

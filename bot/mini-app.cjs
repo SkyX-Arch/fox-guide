@@ -144,10 +144,14 @@ function miniAppHandler(config, store, telegramApi) {
     }
     try {
       if (articleRoute && !knownArticle(article)) return send(404, { error: "not_found" });
-      if (url === profilePath) return send(200, {
-        profile: store.profile(user), identity: profileIdentity(account),
-        mascot: { messages: store.mascotActivity(mascotKey(config, user), communityDay(new Date(), config.timeZone)) }
-      });
+      if (url === profilePath) {
+        const [event] = store.events(0, 1);
+        return send(200, {
+          profile: store.profile(user), identity: profileIdentity(account),
+          mascot: { messages: store.mascotActivity(mascotKey(config, user), communityDay(new Date(), config.timeZone)) },
+          upcomingEvent: event ? { id: event.id, title: event.title, startsAt: event.starts_at } : null
+        });
+      }
       if (url === pollsPath) {
         const last = store.currentPoll() ?? store.latestClosedPoll();
         const poll = last && store.publishedPoll(last.id);

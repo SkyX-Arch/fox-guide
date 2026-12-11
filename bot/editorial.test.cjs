@@ -111,7 +111,9 @@ test("публикация отправляет Markdown и каталог вм�
   await publishArticleToGit(remote, article, text);
   const head = git(remote, "rev-parse", "main");
   assert.equal(git(remote, "show", "main:docs/articles/new-article.md"), text);
-  assert.match(git(remote, "show", "main:docs/editorial.js"), /"id": "new-article"/);
+  const catalog = git(remote, "show", "main:docs/editorial.js");
+  assert.match(catalog, /"id": "new-article"/);
+  assert.match(catalog, /"publishedAt": "\d{4}-\d{2}-\d{2}T[^"]+Z"/);
   await publishArticleToGit(remote, article, text);
   assert.equal(git(remote, "rev-parse", "main"), head);
   await assert.rejects(publishArticleToGit(remote, article, "Другая статья"), /already exists/);

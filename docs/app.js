@@ -27,16 +27,44 @@ function notify(message) {
 const arrow = '<span class="arrow" aria-hidden="true">→</span>';
 const bookmark = '<span class="bookmark" aria-hidden="true"></span>';
 const escapeText = articleMarkdown.utils.escapeHtml;
+const welcomeGreeting = "Привет! Рад тебя видеть 🐾";
 const mascotMoods = [
   { minimum: 0, id: "rest", title: "Спокойное настроение", line: "Я немного соскучился. Рад, что ты заглянул. Посидим вместе?" },
   { minimum: 1, id: "hello", title: "Рад встрече", line: "Я заметил тебя сегодня в разговоре и захотел махнуть лапой!" },
   { minimum: 2, id: "curious", title: "Любопытничает", line: "Я навострил уши. Что тебе сегодня больше всего запомнилось?" },
-  { minimum: 4, id: "playful", title: "Игривое настроение", line: "Я сегодня такой бодрый! Заглянем в опрос или ещё поболтаем?" },
+  { minimum: 4, id: "playful", title: "Игривое настроение", line: "Я сегодня такой бодрый! Рад, что мы ещё немного побудем здесь." },
   { minimum: 6, id: "cozy", title: "Уютное настроение", line: "Мне так уютно после наших разговоров. Давай немного выдохнем." }
 ];
 
 function mascotMood() {
   return mascotMoods.findLast(({ minimum }) => (remoteProfile?.mascotMessages ?? 0) >= minimum);
+}
+
+function updateWelcome() {
+  const bubble = main.querySelector(".mascot-welcome");
+  if (!bubble) return;
+  const awaitingPoll = remotePoll === undefined && !pollError && ["connecting", "online"].includes(connectionState);
+  const suggestion = awaitingPoll ? null : welcomeSuggestion({
+    poll: pollError ? null : remotePoll,
+    upcomingEvent: remoteProfile?.upcomingEvent
+  });
+  const text = bubble.querySelector("p");
+  const link = bubble.querySelector("a");
+  if (!suggestion) {
+    if (text.textContent !== welcomeGreeting) text.textContent = welcomeGreeting;
+    link.hidden = true;
+    return;
+  }
+  const { kind, id, title } = suggestion;
+  const [message, label, href] = {
+    poll: [`Привет! Ещё можно ответить в опросе «${title}».`, "Проголосовать", "#polls"],
+    article: [`Привет! Заглянешь в свежий материал «${title}»?`, "Почитать", `#article/${id}`],
+    event: [`Привет! Ближайшая встреча — «${title}». Посмотрим детали?`, "Посмотреть встречу", botLink(`event_${id}`)]
+  }[kind];
+  if (text.textContent !== message) text.textContent = message;
+  if (link.textContent !== label) link.textContent = label;
+  if (link.getAttribute("href") !== href) link.setAttribute("href", href);
+  link.hidden = false;
 }
 
 function updateMascot() {
@@ -53,6 +81,7 @@ function updateMascot() {
     hero.querySelector("[data-mood-line]").textContent = mood.line;
     ineiMotion?.refresh();
   }
+  updateWelcome();
 }
 
 function mascotHero() {
@@ -82,7 +111,10 @@ function mascotHero() {
         <img class="mascot-sprite" src="mascot.webp" width="1254" height="1254" alt="">
         <canvas class="mascot-sprite" hidden></canvas>
       </div>
-      <p class="mascot-welcome">Привет! Давай лапу 🐾</p>
+      <div class="mascot-welcome">
+        <p aria-live="polite">${welcomeGreeting}</p>
+        <a class="button secondary" hidden></a>
+      </div>
     </div>
   </section>`;
 }
@@ -263,6 +295,7 @@ function pollContent() {
 }
 
 function updatePollDisplay() {
+  updateWelcome();
   const home = main.querySelector("#home-poll");
   const activeId = remotePoll?.state === "active" ? String(remotePoll.id) : "";
   if (home && home.dataset.pollId !== activeId) {
@@ -612,7 +645,10 @@ document.addEventListener("visibilitychange", () => {
 setInterval(() => {
   if (document.hidden) return;
   if (currentRoute()[0] === "polls") void syncPoll();
-  else if (currentRoute()[0] === "home" && bookmarkClient) void syncBookmarks();
+  else if (currentRoute()[0] === "home" && bookmarkClient) {
+    void syncBookmarks();
+    void syncPoll();
+  }
 }, 25000);
 render();
 if (connectionState === "chat" && location.protocol === "https:" && /(?:^#|&)tgWebAppData=/.test(location.hash)) {

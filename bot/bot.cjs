@@ -68,7 +68,13 @@ async function handleUpdate(update, api, config, store, username, team, topicCom
       const articleId = command === "start" && payload?.startsWith("material_") ? payload.slice(9) : undefined;
       const published = articleId && store.isPublishedArticle(botId(config), articleId) ? `article:${articleId}` : undefined;
       const poll = command === "start" && /^poll_[1-9]\d*$/.test(payload ?? "") ? `poll:${payload.slice(5)}` : undefined;
-      const page = (command === "start" ? startScreens.get(payload) ?? published ?? poll : undefined) ?? commandScreens.get(command);
+      let event;
+      if (command === "start" && /^event_[1-9]\d{0,15}$/.test(payload ?? "")) {
+        const id = Number(payload.slice(6));
+        const meeting = Number.isSafeInteger(id) && store.getEvent(id, user);
+        event = meeting?.starts_at > Date.now() && !meeting.cancelled_at ? `event:${id}` : "events";
+      }
+      const page = (command === "start" ? startScreens.get(payload) ?? published ?? poll ?? event : undefined) ?? commandScreens.get(command);
       if (command === "poll_set") result = setPoll(text.slice(address.length + 1).trim(), message.message_id, context);
       else result = page ? navigate(page, context) : showPage("help", context);
     } else {
