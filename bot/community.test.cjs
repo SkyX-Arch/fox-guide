@@ -555,7 +555,8 @@ test("ответы модерации показывают имя и профи�
     ["/xp 11 5 За вклад", "Опыт начислен", 11]
   ];
   for (const [command, title, id] of cases) {
-    const update = bot.makeText(99, command);
+    const reason = /^\/(?:warns|xp) /.test(command) ? "" : `Решение команды по действию «${title}»`;
+    const update = bot.makeText(99, reason ? `${command} — ${reason}` : command);
     Object.assign(update.message, { is_topic_message: true, message_thread_id: 17 });
     await bot.send(update);
     const { method, params } = bot.last();
@@ -567,6 +568,10 @@ test("ответы модерации показывают имя и профи�
       id === 11 ? "Алиса 🐾 Фокс <&> · @alice_fox" : "Лес 🌿");
     assert.equal(person.url, id === 11 ? "https://t.me/alice_fox" : "tg://user?id=12");
     assert.doesNotMatch(params.text, /ID \d+/);
+    if (reason) {
+      assert.equal(params.text.split("\n").at(-1), `Причина — ${reason}`);
+      assert.equal(bot.store.modAction(chat, update.message.message_id).reason, reason);
+    } else assert.doesNotMatch(params.text, /\nПричина — /);
   }
   bot.members.set(12, Object.assign(new Error("user not found"), { code: 400 }));
   const reply = bot.makeText(99, "/warns", 12);
@@ -577,6 +582,25 @@ test("ответы модерации показывают имя и профи�
   await bot.send(bot.makeText(99, "/warns 12"));
   assert.match(bot.last().params.text, /ID 12/);
   assert.equal(bot.last().params.entities.length, 1);
+});
+
+test("причина может начинаться с числа, а пустая или длинная причина проверяется до санкции", async t => {
+  const bot = fixture(t, { ...config, requireReason: true, defaultMute: 8 });
+  const now = Date.parse("2026-12-11T08:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const mute = bot.makeText(99, "/mute — 3 одинаковых сообщения\nв топике <Тест>", 11);
+  await bot.send(mute);
+  assert.equal(bot.actions.find(({ method }) => method === "restrictChatMember").params.until_date,
+    Math.floor(now / 1000) + 8 * 60);
+  assert.equal(bot.store.modAction(chat, mute.message.message_id).reason, "3 одинаковых сообщения в топике <Тест>");
+  assert.match(bot.last().params.text, /Причина — 3 одинаковых сообщения в топике <Тест>/);
+  for (const [reason, reply] of [["—", /Добавь причину/], ["x".repeat(501), /500 символов/]]) {
+    const update = bot.makeText(99, `/ban 11 ${reason}`);
+    await bot.send(update);
+    assert.match(bot.last().params.text, reply);
+    assert.equal(bot.store.modAction(chat, update.message.message_id), undefined);
+  }
+  assert.equal(bot.actions.some(({ method }) => method === "banChatMember"), false);
 });
 
 test("заявка ждёт актуального согласия, исключение допускает повторный вход", async t => {

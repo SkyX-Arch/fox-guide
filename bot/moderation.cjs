@@ -203,10 +203,11 @@ async function groupCommand(message, api, config, store, username) {
     ...(message.is_topic_message ? { message_thread_id: message.message_thread_id } : {}),
     link_preview_options: { is_disabled: true }
   });
-  const sayAbout = ({ label, url }, title, detail) => say(`${title}\n${label}\n${detail}`, undefined, [
-    { type: "bold", offset: 0, length: title.length },
-    ...(url ? [{ type: "text_link", offset: title.length + 1, length: label.length, url }] : [])
-  ]);
+  const sayAbout = ({ label, url }, title, detail, reason = "") =>
+    say(`${title}\n${label}\n${detail}${reason ? `\nПричина — ${reason}` : ""}`, undefined, [
+      { type: "bold", offset: 0, length: title.length },
+      ...(url ? [{ type: "text_link", offset: title.length + 1, length: label.length, url }] : [])
+    ]);
 
   try {
     const actor = await api("getChatMember", { chat_id: chat, user_id: admin });
@@ -255,7 +256,7 @@ async function groupCommand(message, api, config, store, username) {
         "Анонимные жалобы: /reports",
         "Исключения из допуска: /modexempt · /modunexempt",
         ...(config.disabledCommands?.size ? [`Отключены в настройках: ${[...config.disabledCommands].map(name => `/${name}`).join(", ")}`] : []),
-        "Для санкции укажи числовой ID или ответь на сообщение участника."
+        "Укажи ID или ответь на сообщение участника. Причину допиши в конце, например /mute 2ч Спам в чате."
       ].join("\n"));
     }
     if (command === "modrules") {
@@ -293,12 +294,6 @@ async function groupCommand(message, api, config, store, username) {
     }
     if (isAdmin(member) || member.user?.is_bot) return say("Эта команда применяется только к обычным участникам.");
 
-    if (command === "modexempt" || command === "modunexempt") {
-      store.setExempt(chat, target.user, command === "modexempt");
-      return command === "modexempt"
-        ? sayAbout(subject, "🔑 Исключение из допуска", "Иней сможет одобрить заявку без нового подтверждения правил.")
-        : sayAbout(subject, "📖 Исключение снято", "При новой заявке действуют обычные правила допуска.");
-    }
     if (store.modAction(chat, message.message_id)) return;
     if (["mute", "unmute", "kick"].includes(command) && !supergroup) {
       return say("Эта команда доступна в супергруппе.");
@@ -317,8 +312,17 @@ async function groupCommand(message, api, config, store, username) {
         target.remainder = target.remainder.slice((separated?.[0] ?? duration).length).trim();
       }
     }
-    if (config.requireReason && ["warn", "mute", "ban", "kick"].includes(command) && !target.remainder) {
-      return say("Добавь причину наказания после команды.");
+    const reason = target.remainder.replace(/^(?:—|--)(?:\s+|$)/u, "")
+      .replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/gu, " ").trim();
+    if (reason.length > 500) return say("Сократи причину до 500 символов.");
+    if (config.requireReason && ["warn", "mute", "ban", "kick"].includes(command) && !reason) {
+      return say("Добавь причину в конце команды. Например, /warn Оскорбление участника.");
+    }
+    if (command === "modexempt" || command === "modunexempt") {
+      if (!store.recordModAction(chat, message.message_id, target.user, admin, command, reason, now)) return;
+      return command === "modexempt"
+        ? sayAbout(subject, "🔑 Исключение из допуска", "Иней сможет одобрить заявку без нового подтверждения правил.", reason)
+        : sayAbout(subject, "📖 Исключение снято", "При новой заявке действуют обычные правила допуска.", reason);
     }
     if (command === "kick" && !["member", "restricted"].includes(member.status)) {
       return sayAbout(subject, "🚪 Исключение из группы", "Исключить можно только участника группы.");
@@ -334,22 +338,22 @@ async function groupCommand(message, api, config, store, username) {
     await applyGroupAction(autoMute ? "mute" : command, untilDate, payload, api);
     const expiry = now + (config.warningDays ?? 7) * dayMs;
     const recorded = store.recordModAction(chat, message.message_id, target.user, admin, command,
-      target.remainder.slice(0, 500), now, expiry);
+      reason, now, expiry);
     if (!recorded && command === "unwarn") return sayAbout(subject, "📋 Предупреждения", describeWarnings());
     if (!recorded) return;
     if (command === "warn") return sayAbout(subject, "🦊 Предупреждение",
       `Срок нового предупреждения — до ${moderationDate(expiry, config)}.\n${describeWarnings()}` +
-      (autoMute ? `\nАвтомут на ${durationLabel(config.warningMute)} До ${moderationDate(untilDate * 1000, config)}.` : ""));
-    if (command === "unwarn") return sayAbout(subject, "🌿 Предупреждение снято", describeWarnings());
+      (autoMute ? `\nАвтомут на ${durationLabel(config.warningMute)} До ${moderationDate(untilDate * 1000, config)}.` : ""), reason);
+    if (command === "unwarn") return sayAbout(subject, "🌿 Предупреждение снято", describeWarnings(), reason);
     if (command === "mute") return sayAbout(subject, "🔇 Мут",
-      `Срок — ${durationLabel(target.minutes)} До ${moderationDate(untilDate * 1000, config)}.`);
+      `Срок — ${durationLabel(target.minutes)} До ${moderationDate(untilDate * 1000, config)}.`, reason);
     const status = {
       unmute: ["🔊 Мут снят", "Можно снова писать в чате."],
       ban: ["⛔ Блокировка", "Вход в группу закрыт."],
       unban: ["🔓 Блокировка снята", "Можно снова вступить в группу."],
       kick: ["🚪 Исключение из группы", "Можно вернуться через минуту."]
     };
-    return sayAbout(subject, ...status[command]);
+    return sayAbout(subject, ...status[command], reason);
   } catch (error) {
     if (![400, 403].includes(error.code)) throw error;
     return say("Telegram отклонил запрос. Проверь права Инея и доступность личного чата с ботом.");

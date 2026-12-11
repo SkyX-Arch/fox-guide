@@ -598,10 +598,6 @@ function openStore(filename) {
     exempt(chat, user) {
       return Boolean(get("SELECT 1 FROM moderation_exemptions WHERE chat_id = ? AND user_id = ?", chat, user));
     },
-    setExempt(chat, user, enabled) {
-      if (enabled) run("INSERT OR IGNORE INTO moderation_exemptions VALUES (?, ?)", chat, user);
-      else run("DELETE FROM moderation_exemptions WHERE chat_id = ? AND user_id = ?", chat, user);
-    },
     accepted(chat, user, revision) {
       return Boolean(get("SELECT 1 FROM rule_acceptance WHERE chat_id = ? AND user_id = ? AND revision = ?", chat, user, revision));
     },
@@ -621,7 +617,7 @@ function openStore(filename) {
       run("DELETE FROM join_requests WHERE chat_id = ? AND user_id = ?", chat, user);
     },
     modAction(chat, message) {
-      return get("SELECT action FROM moderation_actions WHERE chat_id = ? AND message_id = ?", chat, message);
+      return get("SELECT action, reason FROM moderation_actions WHERE chat_id = ? AND message_id = ?", chat, message);
     },
     lodgeReport(chat, message, thread, actor, receipt, now = Date.now()) {
       return transaction(() => {
@@ -665,6 +661,14 @@ function openStore(filename) {
         (chat_id, message_id, target_id, moderator_id, action, reason, created_at, warning_expires_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       chat, message, target, moderator, action, reason, now, action === "warn" ? warningExpiresAt : null).changes > 0;
+      if (action === "modexempt" || action === "modunexempt") {
+        return transaction(() => {
+          if (!record()) return false;
+          if (action === "modexempt") run("INSERT OR IGNORE INTO moderation_exemptions VALUES (?, ?)", chat, target);
+          else run("DELETE FROM moderation_exemptions WHERE chat_id = ? AND user_id = ?", chat, target);
+          return true;
+        });
+      }
       if (action !== "unwarn") return record();
       return transaction(() => {
         if (get("SELECT 1 FROM moderation_actions WHERE chat_id = ? AND message_id = ?", chat, message)) return false;
