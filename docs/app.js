@@ -479,7 +479,7 @@ function contact() {
 
 function currentRoute() {
   const hash = location.hash.slice(1);
-  return hash && !hash.includes("=") ? hash.split("/") : [directLaunch?.view ?? "home"];
+  return hash && !hash.includes("=") ? hash.split("/") : [directLaunch?.view ?? "home", directLaunch?.id];
 }
 
 function render(focus = false) {

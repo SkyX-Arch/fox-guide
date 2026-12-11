@@ -3,7 +3,7 @@
 const { mascotName, sections, topics, materials, today } = require("../docs/content.js");
 const { communityProgress } = require("../docs/progression.js");
 const { editPoll, managePoll, pollPage, setPoll } = require("./engagement.cjs");
-const { launchUrl } = require("./public-proxy.cjs");
+const { directLaunchUrl, launchUrl } = require("./public-proxy.cjs");
 const { mascotKey } = require("./mascot.cjs");
 const { availableArticles } = require("./editorial.cjs");
 
@@ -324,10 +324,8 @@ function showPage(name, context) {
       }
       const saved = store.bookmarks(user).includes(id);
       const rows = [[saved ? button("✓ Убрать закладку", `unsave:${id}`) : button("Сохранить", `save:${id}`)]];
-      if (item.source && config.webAppUrl) {
-        const url = new URL(config.webAppUrl);
-        url.hash = `article/${item.id}`;
-        rows.push([link("Читать полную статью", url.href)]);
+      if (item.source && config.webAppUrl && context.appAvailable) {
+        rows.push([link("Читать полную статью", directLaunchUrl(config, context.username, user, `article_${item.id}`))]);
       }
       return screen([confirmation, item.title, ...(item.body.length ? item.body : [item.summary]), item.prompt].filter(Boolean).join("\n\n"),
         [...rows, back("saved", "← Мои закладки"), back("materials", "← Материалы")]);

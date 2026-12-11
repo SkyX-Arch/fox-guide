@@ -19,16 +19,16 @@ const { handleReportCallback } = require("./topic-reports.cjs");
 const { observeMascotMessage } = require("./mascot.cjs");
 const { communityDay, mascotName } = require("../docs/content.js");
 
-async function handleUpdate(update, api, config, store, username, team, topicCommands = false, topicAppAvailable = true) {
+async function handleUpdate(update, api, config, store, username, team, topicCommands = false, appAvailable = true) {
   if (update.my_chat_member) return rememberMembership(update.my_chat_member, config, store);
   if (update.chat_join_request) return handleJoin(update.chat_join_request, api, config, store);
   const callback = update.callback_query;
   if (callback?.data?.startsWith("gate:")) return handleConsent(callback, api, config, store);
   if (callback?.data?.startsWith("report:")) return handleReportCallback(callback, api, config, store);
-  if (callback?.data?.startsWith("t:")) return handleTopicScreenCallback(callback, api, config, store, username, topicAppAvailable);
+  if (callback?.data?.startsWith("t:")) return handleTopicScreenCallback(callback, api, config, store, username, appAvailable);
   const message = callback?.message ?? update.message;
   if (!callback && message?.chat?.type !== "private" && message) {
-    if (await replyToTopicCommand(message, api, config, store, username, topicCommands, topicAppAvailable)) return;
+    if (await replyToTopicCommand(message, api, config, store, username, topicCommands, appAvailable)) return;
     observeMascotMessage(message, config, store);
     scoreMessage(message, config, store);
     return groupCommand(message, api, config, store, username);
@@ -36,7 +36,7 @@ async function handleUpdate(update, api, config, store, username, team, topicCom
   const user = (callback?.from ?? message?.from)?.id;
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user) || user !== message.chat.id) return;
 
-  const context = { user, store, config, username, firstName: (callback?.from ?? message.from)?.first_name,
+  const context = { user, store, config, username, appAvailable, firstName: (callback?.from ?? message.from)?.first_name,
     admin: config.adminIds.has(user) || Boolean(await team?.verify(user)) };
   if (message.chat_shared) {
     if (context.admin) return acceptSharedChat(api, user, message.chat_shared, config, store);

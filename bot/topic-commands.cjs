@@ -1,6 +1,6 @@
 "use strict";
 
-const { signedLaunchTicket } = require("./public-proxy.cjs");
+const { directLaunchUrl } = require("./public-proxy.cjs");
 const { showPage } = require("./guide.cjs");
 const { moderationMenu, privateModerationCommands, privateModerationResponse } = require("./moderation.cjs");
 const { canReviewReports, reportsPage, submitTopicReport } = require("./topic-reports.cjs");
@@ -77,11 +77,7 @@ function textButton(user, text, route) {
 function appButton(screen, context, appAvailable) {
   const { config, username, user } = context;
   if (!appAvailable || !config.webAppUrl) return null;
-  const ticket = signedLaunchTicket(config, user);
-  const packed = ticket && Buffer.from(ticket).toString("base64url");
-  const url = new URL(`https://t.me/${username}`);
-  url.searchParams.set("startapp", packed ? `${screen.view}_${packed}` : screen.view);
-  return { text: `${screen.title} · Mini App`, url: url.href };
+  return { text: `${screen.title} · Mini App`, url: directLaunchUrl(config, username, user, screen.view) };
 }
 
 function topicChoices(command, context, appAvailable) {
@@ -97,7 +93,7 @@ function topicChoices(command, context, appAvailable) {
 
 function topicContent(route, context, appAvailable) {
   if (route === "home") return topicChoices("menu", context, appAvailable);
-  const { text, rows, entities } = showPage(route, context);
+  const { text, rows, entities } = showPage(route, { ...context, appAvailable });
   const keyboard = rows.map(row => row.map(button => button.callback_data
     ? textButton(context.user, button.text, button.callback_data) : button).filter(Boolean)).filter(row => row.length);
   const page = route.split(":")[0];

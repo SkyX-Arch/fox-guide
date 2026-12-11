@@ -12,12 +12,14 @@ function decodeBase64Url(value) {
 }
 
 function readDirectLaunch(value) {
-  const match = /^(polls|materials|profile)(?:_([\w-]{1,480}))?$/.exec(value ?? "");
+  if (!value || value.length > 512) return null;
+  const match = /^(?:(polls|materials|profile)|article_([a-z0-9][a-z0-9-]{0,47}))(?:_([\w-]{1,480}))?$/.exec(value);
   if (!match) return null;
+  const [, view, id, packed] = match;
   try {
-    const ticket = match[2] ? decodeBase64Url(match[2]) : undefined;
+    const ticket = packed ? decodeBase64Url(packed) : undefined;
     if (ticket && !/^[\w-]{8,512}\.[\w-]{86}$/.test(ticket)) return null;
-    return { view: match[1], ticket };
+    return { view: view ?? "article", id, ticket };
   } catch {
     return null;
   }

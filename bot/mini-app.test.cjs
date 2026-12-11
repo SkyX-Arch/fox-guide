@@ -9,7 +9,7 @@ const vm = require("node:vm");
 const { miniAppHandler } = require("./mini-app.cjs");
 const { openStore } = require("./store.cjs");
 const { handleUpdate, readConfig } = require("./bot.cjs");
-const { launchUrl } = require("./public-proxy.cjs");
+const { directLaunchUrl, launchUrl } = require("./public-proxy.cjs");
 const { mascotKey } = require("./mascot.cjs");
 const { communityDay, welcomeSuggestion } = require("../docs/content.js");
 
@@ -287,7 +287,7 @@ test("Mini App принимает подписанный адрес своего
   assert.equal(url.search, "");
   const script = readFileSync(join(__dirname, "../docs/telegram.js"), "utf8");
   const sent = [];
-  function client(hash, user, search = "") {
+  function client(hash, user, search = "", expectedRoute) {
     const sdk = { initData: initData(user), ready() {} };
     const scope = vm.createContext({
       foxConfig: { apiOrigin: "", launchPublicKey: publicKey.export({ format: "jwk" }).x },
@@ -301,6 +301,7 @@ test("Mini App принимает подписанный адрес своего
       }
     });
     vm.runInContext(script, scope);
+    if (expectedRoute) assert.equal(vm.runInContext("directLaunch?.view + '/' + directLaunch?.id", scope), expectedRoute);
     return vm.runInContext("createBookmarkClient()", scope);
   }
   assert.deepEqual(await (await client(`${url.hash}&tgWebAppData=example`, 11)).bookmarks(), [article]);
@@ -315,7 +316,10 @@ test("Mini App принимает подписанный адрес своего
   const search = `?tgWebAppStartParam=profile_${encoded}`;
   assert.deepEqual(await (await client("#tgWebAppData=example", 11, search)).bookmarks(), [article]);
   await assert.rejects(client("#tgWebAppData=example", 22, search), /недействительна/);
-  assert.equal(sent.length, 2);
+  const articleLaunch = new URL(directLaunchUrl(signedConfig, "FoxTestBot", 11, `article_${article}`));
+  const articleSearch = `?tgWebAppStartParam=${articleLaunch.searchParams.get("startapp")}`;
+  assert.deepEqual(await (await client("#tgWebAppData=example", 11, articleSearch, `article/${article}`)).bookmarks(), [article]);
+  assert.equal(sent.length, 3);
 });
 
 test("публичный API требует обе подписи и ограничивает частоту запросов", t => {

@@ -75,7 +75,7 @@ test("ссылки сайта открывают нужный экран в ча
   const article = await bot.text(11, "/start material_a-pause");
   assert.equal(article.buttons[0].callback_data, "save:a-pause");
   assert.equal(article.buttons.find(button => button.text === "Читать полную статью").url,
-    "https://example.invalid/#article/a-pause");
+    "https://t.me/FoxTestBot?startapp=article_a-pause");
   assert.equal(bot.store.bookmarks(11).length, 0);
   assert.match((await bot.text(99, "/start admin")).text, /Привет/);
 });

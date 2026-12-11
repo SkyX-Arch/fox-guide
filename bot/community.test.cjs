@@ -206,12 +206,12 @@ test("в личном меню топика можно менять голос �
   command.message.ephemeral_message_id = 43;
   await bot.send(command, undefined, true, false);
   const keyboard = () => bot.last().params.reply_markup.inline_keyboard.flat();
-  const press = text => {
+  const press = (text, appAvailable = false) => {
     const { callback_data: data } = keyboard().find(button => text.test(button.text));
     return bot.send({ callback_query: {
       id: text.source, data, from: { id: 11 },
       message: { chat: { id: chat, type: "supergroup" }, ephemeral_message_id: 70, receiver_user: { id: 11 } }
-    } }, undefined, true, false);
+    } }, undefined, true, appAvailable);
   };
   assert.ok(keyboard().every(button => button.callback_data));
   await press(/^Опросы здесь$/);
@@ -226,10 +226,14 @@ test("в личном меню топика можно менять голос �
   await press(/^Материалы здесь$/);
   await press(/^Самопринятие$/);
   await press(/^Как я разговариваю с собой$/);
+  assert.ok(!keyboard().some(button => button.text === "Читать полную статью"));
   await press(/^Сохранить$/);
   assert.match(bot.last().params.text, /Сохранил!/);
   await press(/Мои закладки/);
   assert.ok(keyboard().some(button => button.text === "Как я разговариваю с собой"));
+  await press(/^Как я разговариваю с собой$/, true);
+  assert.equal(keyboard().find(button => button.text === "Читать полную статью")?.url,
+    "https://t.me/FoxTestBot?startapp=article_inner-voice");
   assert.deepEqual(bot.store.bookmarks(11), ["inner-voice"]);
   assert.deepEqual(bot.store.bookmarks(12), []);
   assert.ok(bot.actions.filter(action => action.method === "editEphemeralMessageText")

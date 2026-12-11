@@ -46,6 +46,14 @@ function launchUrl(config, user, now) {
   return url.href;
 }
 
+function directLaunchUrl(config, username, user, route) {
+  const ticket = signedLaunchTicket(config, user);
+  const packed = ticket && Buffer.from(ticket).toString("base64url");
+  const url = new URL(`https://t.me/${username}`);
+  url.searchParams.set("startapp", packed ? `${route}_${packed}` : route);
+  return url.href;
+}
+
 function validLaunch(ticket, user, ip, key, now = Math.floor(Date.now() / 1000)) {
   if (typeof ticket !== "string" || !/^[\w-]{8,512}\.[\w-]{86}$/.test(ticket)) return false;
   const [body, signature] = ticket.split(".").map(part => Buffer.from(part, "base64url"));
@@ -95,4 +103,4 @@ function startPublicProxy(config, onExit) {
   };
 }
 
-module.exports = { launchUrl, publicProxyConfig, signedLaunchTicket, startPublicProxy, validLaunch };
+module.exports = { directLaunchUrl, launchUrl, publicProxyConfig, signedLaunchTicket, startPublicProxy, validLaunch };
