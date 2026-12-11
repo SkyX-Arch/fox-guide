@@ -10,7 +10,7 @@ function openStore(filename) {
   try {
     db.exec("PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; BEGIN IMMEDIATE;");
     const { user_version: version } = db.prepare("PRAGMA user_version").get();
-    if (version > 9) throw new Error("База создана более новой версией Инея.");
+    if (version > 10) throw new Error("База создана более новой версией Инея.");
     if (!version) db.exec(`
       CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY,
@@ -283,6 +283,11 @@ function openStore(filename) {
       }
       db.exec("PRAGMA user_version = 9;");
     }
+    if (version < 10) db.exec(`
+      ALTER TABLE moderation_actions ADD COLUMN mute_until INTEGER;
+      CREATE INDEX moderation_actions_recent ON moderation_actions(chat_id, target_id, created_at DESC, message_id DESC);
+      PRAGMA user_version = 10;
+    `);
     db.exec("COMMIT;");
   } catch (error) {
     db.close();
@@ -619,6 +624,20 @@ function openStore(filename) {
     modAction(chat, message) {
       return get("SELECT action, reason FROM moderation_actions WHERE chat_id = ? AND message_id = ?", chat, message);
     },
+    moderationHistory(chat, user, now = Date.now()) {
+      const totals = get(`SELECT
+          COUNT(*) FILTER (WHERE action = 'warn') AS issued,
+          COUNT(*) FILTER (WHERE action = 'ban') AS bans,
+          COUNT(*) FILTER (WHERE action = 'kick') AS kicks,
+          COUNT(*) FILTER (WHERE action = 'mute' OR (action = 'warn' AND mute_until IS NOT NULL)) AS mutes
+        FROM moderation_actions WHERE chat_id = ? AND target_id = ?`, chat, user);
+      return {
+        totals,
+        warnings: warningStatus(chat, user, now),
+        recent: all(`SELECT action, reason, moderator_id, created_at, mute_until FROM moderation_actions
+          WHERE chat_id = ? AND target_id = ? ORDER BY created_at DESC, message_id DESC LIMIT 5`, chat, user)
+      };
+    },
     lodgeReport(chat, message, thread, actor, receipt, now = Date.now()) {
       return transaction(() => {
         const cutoff = now - dayMs;
@@ -656,11 +675,12 @@ function openStore(filename) {
         run("DELETE FROM moderation_reports WHERE created_at < ? OR resolved_at < ?", now - 30 * dayMs, now - 7 * dayMs);
       });
     },
-    recordModAction(chat, message, target, moderator, action, reason, now = Date.now(), warningExpiresAt = now + 7 * dayMs) {
+    recordModAction(chat, message, target, moderator, action, reason, now = Date.now(), warningExpiresAt = now + 7 * dayMs,
+      muteUntil = null) {
       const record = () => run(`INSERT OR IGNORE INTO moderation_actions
-        (chat_id, message_id, target_id, moderator_id, action, reason, created_at, warning_expires_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      chat, message, target, moderator, action, reason, now, action === "warn" ? warningExpiresAt : null).changes > 0;
+        (chat_id, message_id, target_id, moderator_id, action, reason, created_at, warning_expires_at, mute_until)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      chat, message, target, moderator, action, reason, now, action === "warn" ? warningExpiresAt : null, muteUntil).changes > 0;
       if (action === "modexempt" || action === "modunexempt") {
         return transaction(() => {
           if (!record()) return false;

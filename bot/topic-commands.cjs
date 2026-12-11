@@ -1,7 +1,7 @@
 "use strict";
 
 const { signedLaunchTicket } = require("./public-proxy.cjs");
-const { moderationMenu } = require("./moderation.cjs");
+const { moderationMenu, moderationSummary } = require("./moderation.cjs");
 const { canReviewReports, reportsPage, submitTopicReport } = require("./topic-reports.cjs");
 
 const screens = new Map([
@@ -34,7 +34,7 @@ async function registerTopicCommands(api, config, bot, log) {
   }
   const participant = [...(canLaunch ? appCommands : []), reportCommand];
   const moderation = Object.entries(moderationMenu).filter(([command]) => !config.disabledCommands?.has(command))
-    .map(([command, description]) => ({ command, description }));
+    .map(([command, description]) => command === "modinfo" ? ephemeral(command, description) : { command, description });
   const setup = async (type, commands, label) => {
     try {
       if (await setScopedCommands(api, { type, chat_id: config.modChatId }, commands)) return true;
@@ -64,6 +64,9 @@ async function replyToTopicCommand(message, api, config, store, username, enable
   } else if (command === "reports" && !argument) {
     response = await canReviewReports(api, message.chat.id, message.from.id)
       ? reportsPage(message.chat.id, store) : { text: "Эта очередь доступна администраторам группы." };
+  } else if (command === "modinfo") {
+    response = await moderationSummary(message, argument.trim(), api, config, store) ??
+      { text: "Сводка доступна администраторам группы, если команда включена." };
   } else if ((screen || command === "menu") && !argument && config.webAppUrl) {
     const ticket = signedLaunchTicket(config, message.from.id);
     const packed = ticket && Buffer.from(ticket).toString("base64url");

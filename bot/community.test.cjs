@@ -83,7 +83,7 @@ function fixture(t, options = config) {
   return {
     actions, members, store, send, makeText, dm, press, request,
     last: () => actions.at(-1),
-    denyInviteDm: () => { deniedDm = true; }
+    denyInviteDm: (deny = true) => { deniedDm = deny; }
   };
 }
 
@@ -110,8 +110,9 @@ test("Telegram показывает модерацию только админа
   assert.equal(members.at(-1).command, "help");
   assert.ok(admins.some(item => item.command === "menu" && item.is_ephemeral));
   assert.ok(admins.some(item => item.command === "reports" && item.is_ephemeral));
+  assert.ok(admins.some(item => item.command === "modinfo" && item.is_ephemeral));
   assert.ok(admins.some(item => item.command === "mute" && !item.is_ephemeral));
-  assert.ok(!members.some(item => item.command === "mute" || item.command === "reports"));
+  assert.ok(!members.some(item => ["mute", "reports", "modinfo"].includes(item.command)));
   assert.ok(!admins.some(item => item.command === "ban"));
 });
 
@@ -479,6 +480,8 @@ test("миграция сохраняет историю снятий и наз�
   const base = Date.parse("2026-12-01T10:00:00Z");
   const legacy = new DatabaseSync(path);
   legacy.exec(`DROP INDEX moderation_active_warnings;
+    DROP INDEX moderation_actions_recent;
+    ALTER TABLE moderation_actions DROP COLUMN mute_until;
     ALTER TABLE moderation_actions DROP COLUMN warning_expires_at;
     ALTER TABLE moderation_actions DROP COLUMN warning_removed_at;
     PRAGMA user_version=8;`);
@@ -601,6 +604,69 @@ test("причина может начинаться с числа, а пуст�
     assert.equal(bot.store.modAction(chat, update.message.message_id), undefined);
   }
   assert.equal(bot.actions.some(({ method }) => method === "banChatMember"), false);
+});
+
+test("сводка показывает последние пять действий и доступна только вызвавшему администратору", async t => {
+  const bot = fixture(t);
+  const now = Date.parse("2026-12-11T08:00:00Z");
+  const day = 86400000;
+  t.mock.method(Date, "now", () => now);
+  bot.members.set(11, { status: "member", user: { id: 11, first_name: "Лес 🌿", username: "green_forest" } });
+  bot.members.set(99, { status: "creator", user: { id: 99, first_name: "Алиса 🐾", username: "alice_fox" } });
+  bot.members.set(90, { status: "administrator", user: { id: 90, first_name: "Саша" } });
+  const actions = [
+    ["warn", "Старый варн", now - 8 * day],
+    ["kick", "Старый кик", now - 7 * day],
+    ["warn", "Первый активный варн", now - 24000],
+    ["warn", "Повторный спам", now - 18000, Math.floor(now / 1000) + 3600],
+    ["ban", "Нарушение правил", now - 12000],
+    ["kick", "Повторное нарушение", now - 6000],
+    ["unban", "Жалоба пересмотрена", now - 1000]
+  ];
+  actions.forEach(([action, reason, time, muteUntil], index) =>
+    bot.store.recordModAction(chat, index + 1, 11, index % 2 ? 90 : 99, action, reason, time, time + 7 * day, muteUntil));
+  bot.store.recordModAction(-100888, 1, 11, 99, "ban", "Другая группа", now);
+  const topic = bot.makeText(99, "/modinfo", 11);
+  Object.assign(topic.message, { ephemeral_message_id: 56, message_thread_id: 17 });
+  await bot.send(topic, undefined, true);
+  const messages = () => bot.actions.filter(call => call.method === "sendMessage");
+  assert.equal(messages().length, 1);
+  const result = messages().at(-1).params;
+  assert.equal(result.chat_id, chat);
+  assert.equal(result.message_thread_id, 17);
+  assert.deepEqual(result.ephemeral_message_parameters, { receiver_user_id: 99 });
+  assert.deepEqual(result.reply_parameters, { ephemeral_message_id: 56 });
+  assert.match(result.text, /Лес 🌿 · @green_forest/);
+  assert.match(result.text, /2 активных, 3 выдано/);
+  assert.match(result.text, /Баны — 1 · кики — 2 · муты — 1/);
+  assert.match(result.text, /Предупреждение и автомут/);
+  assert.match(result.text, /Модератор — Саша\nПричина — Повторный спам/);
+  const reasons = [...result.text.matchAll(/^Причина — (.+)$/gm)].map(([, reason]) => reason);
+  assert.deepEqual(reasons, ["Жалоба пересмотрена", "Повторное нарушение", "Нарушение правил", "Повторный спам", "Первый активный варн"]);
+  const link = result.entities.find(entity => entity.url === "https://t.me/alice_fox");
+  assert.equal(result.text.slice(link.offset, link.offset + link.length), "Алиса 🐾 · @alice_fox");
+  assert.doesNotMatch(result.text, /Старый|Другая группа/);
+
+  await bot.send(bot.makeText(99, "/modinfo 11"));
+  assert.equal(bot.last().params.chat_id, 99);
+  assert.match(bot.last().params.text, /Сводка модерации/);
+  await bot.dm(99, "/modinfo 11");
+  assert.match(bot.last().params.text, /Сводка модерации/);
+  await bot.dm(12, "/modinfo 11");
+  assert.doesNotMatch(bot.last().params.text, /Повторный спам|Сводка модерации/);
+  const ordinaryMember = bot.makeText(12, "/modinfo 11");
+  Object.assign(ordinaryMember.message, { ephemeral_message_id: 57, message_thread_id: 17 });
+  await bot.send(ordinaryMember, undefined, true);
+  assert.equal(bot.last().params.ephemeral_message_parameters.receiver_user_id, 12);
+  assert.doesNotMatch(bot.last().params.text, /Повторный спам|Сводка модерации/);
+  bot.denyInviteDm();
+  await bot.send(bot.makeText(99, "/modinfo 11"));
+  assert.equal(bot.last().params.chat_id, chat);
+  assert.doesNotMatch(bot.last().params.text, /Повторный спам|Сводка модерации/);
+  bot.denyInviteDm(false);
+  bot.members.set(99, { status: "member", user: { id: 99 } });
+  await bot.dm(99, "/modinfo 11");
+  assert.doesNotMatch(bot.last().params.text, /Повторный спам|Сводка модерации/);
 });
 
 test("заявка ждёт актуального согласия, исключение допускает повторный вход", async t => {

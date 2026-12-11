@@ -1,7 +1,7 @@
 "use strict";
 
 const moderationCommands = [
-  "warn", "warns", "unwarn", "mute", "unmute", "ban", "unban", "kick",
+  "warn", "warns", "unwarn", "mute", "unmute", "ban", "unban", "kick", "modinfo",
   "modexempt", "modunexempt", "modrules", "modinvite", "modpoll", "xp"
 ];
 

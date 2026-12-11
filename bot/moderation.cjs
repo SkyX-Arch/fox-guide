@@ -6,6 +6,7 @@ const moderationMenu = {
   warn: "Выдать предупреждение",
   warns: "Посмотреть предупреждения",
   unwarn: "Снять предупреждение",
+  modinfo: "Посмотреть сводку по участнику",
   mute: "Выдать мут",
   unmute: "Снять мут",
   ban: "Заблокировать участника",
@@ -35,6 +36,7 @@ const unixNow = () => Math.floor(Date.now() / 1000);
 const minuteMs = 60000;
 const dayMs = 1440 * minuteMs;
 const muteUnits = { м: 1, мин: 1, m: 1, ч: 60, h: 60, д: 1440, d: 1440 };
+const singleLine = value => value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/gu, " ").trim();
 
 function rulesUrl(text) {
   const url = URL.parse(text);
@@ -123,9 +125,9 @@ function moderatorSubject(target, member) {
   const identity = verified?.first_name ? verified : target.identity ?? verified;
   const handle = (verified ?? identity)?.username;
   const username = typeof handle === "string" && /^[A-Za-z0-9_]{1,32}$/.test(handle) ? handle : "";
-  const name = [identity?.first_name, identity?.last_name]
-    .filter(part => typeof part === "string").join(" ")
-    .replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/gu, " ").trim();
+  const fullName = singleLine([identity?.first_name, identity?.last_name]
+    .filter(part => typeof part === "string").join(" "));
+  const name = fullName.length > 120 ? `${fullName.slice(0, 119).toWellFormed()}…` : fullName;
   const label = [name, username && `@${username}`].filter(Boolean).join(" · ") || `Участник · ID ${target.user}`;
   const url = verified && username ? `https://t.me/${username}` : identity ? `tg://user?id=${target.user}` : null;
   return { label, url };
@@ -169,6 +171,66 @@ function warningDetails({ count, nextExpiry }, config, canMute, now) {
   return [count ? `Активных предупреждений — ${count}.` : "Активных предупреждений нет.", goal, next].filter(Boolean).join("\n");
 }
 
+async function moderationSummary(message, argument, api, config, store) {
+  const chat = config.modChatId;
+  const requester = message.from?.id;
+  if (!chat || config.disabledCommands?.has("modinfo") || message.sender_chat || message.from?.is_bot ||
+      !Number.isSafeInteger(requester) || requester <= 0 ||
+      (message.chat.type === "private" ? message.chat.id !== requester : message.chat.id !== chat)) return null;
+
+  const member = id => api("getChatMember", { chat_id: chat, user_id: id }).catch(error => {
+    if ([400, 403].includes(error.code)) return null;
+    throw error;
+  });
+  const actor = await member(requester);
+  if (!isAdmin(actor)) return null;
+  const privateChat = message.chat.type === "private";
+  const target = targetFrom(privateChat ? {} : message, argument);
+  if (!target.user || target.remainder) return { text: "Ответь на сообщение командой /modinfo или укажи числовой ID участника." };
+
+  const { totals, warnings, recent } = store.moderationHistory(chat, target.user);
+  const ids = [...new Set([target.user, ...recent.map(item => item.moderator_id)])];
+  const people = new Map(await Promise.all(ids.map(async id => [id, id === requester ? actor : await member(id)])));
+  if (!isAdmin(await member(requester))) return null;
+  const subject = moderatorSubject(target, people.get(target.user));
+  const statuses = {
+    creator: "владелец группы", administrator: "администратор", member: "в группе", restricted: "действуют ограничения",
+    left: "вне группы", kicked: "заблокирован"
+  };
+  const status = statuses[people.get(target.user)?.status] ?? "статус недоступен";
+  const names = {
+    warn: "Предупреждение", unwarn: "Предупреждение снято", mute: "Мут", unmute: "Мут снят",
+    ban: "Бан", unban: "Бан снят", kick: "Кик", modexempt: "Добавлено исключение", modunexempt: "Снято исключение"
+  };
+  const lines = [];
+  const entities = [];
+  let offset = 0;
+  const line = (text, entity, prefix = "") => {
+    if (entity) entities.push({ ...entity, offset: offset + prefix.length, length: text.length });
+    lines.push(prefix + text);
+    offset += prefix.length + text.length + 1;
+  };
+  const person = ({ label, url }, prefix = "") => line(label, url && { type: "text_link", url }, prefix);
+  line("🦊 Сводка модерации", { type: "bold" });
+  person(subject);
+  line(`ID ${target.user} · ${status}`);
+  line(`Варны в журнале Инея — ${warnings.count} активных, ${totals.issued} выдано.`);
+  line(`Баны — ${totals.bans} · кики — ${totals.kicks} · муты — ${totals.mutes}.`);
+  if (warnings.nextExpiry !== null) line(`Ближайшее снятие варна — ${moderationDate(warnings.nextExpiry, config)}.`);
+  line("");
+  line("Последние действия Инея", { type: "bold" });
+  if (!recent.length) line("В журнале по этому участнику пока ничего нет.");
+  for (const entry of recent) {
+    line("");
+    const action = entry.action === "warn" && entry.mute_until !== null ? "Предупреждение и автомут" : names[entry.action] ?? entry.action;
+    line(`${moderationDate(entry.created_at, config)} · ${action}`, { type: "bold" });
+    person(moderatorSubject({ user: entry.moderator_id }, people.get(entry.moderator_id)), "Модератор — ");
+    line(`Причина — ${singleLine(entry.reason).slice(0, 500).toWellFormed() || "не указана"}`);
+    if (entry.mute_until !== null) line(`Мут до ${moderationDate(entry.mute_until * 1000, config)}.`);
+  }
+  return { text: lines.join("\n"), entities };
+}
+
 async function applyGroupAction(command, untilDate, payload, api) {
   if (command === "ban") await api("banChatMember", payload);
   if (command === "kick") await api("banChatMember", { ...payload, until_date: unixNow() + 60 });
@@ -191,7 +253,7 @@ async function groupCommand(message, api, config, store, username) {
   if (!match) return;
   const command = match[1].toLowerCase();
   if (match[2] && match[2].toLowerCase() !== username.toLowerCase()) return;
-  if (!settingsCommands.has(command) && !sanctions.has(command) && command !== "xp") return;
+  if (!settingsCommands.has(command) && !sanctions.has(command) && !["xp", "modinfo"].includes(command)) return;
 
   const chat = message.chat.id;
   const admin = message.from.id;
@@ -210,6 +272,16 @@ async function groupCommand(message, api, config, store, username) {
     ]);
 
   try {
+    if (command === "modinfo") {
+      const report = await moderationSummary(message, match[3]?.trim() ?? "", api, config, store);
+      if (!report) return;
+      try {
+        return await api("sendMessage", { chat_id: admin, ...report, link_preview_options: { is_disabled: true } });
+      } catch (error) {
+        if (![400, 403].includes(error.code)) throw error;
+        return say("Открой личный чат с Инеем и отправь /start, затем повтори /modinfo.");
+      }
+    }
     const actor = await api("getChatMember", { chat_id: chat, user_id: admin });
     if (!isAdmin(actor)) return;
     if (command === "chatid") return say(`ID этого чата: ${chat}`);
@@ -254,6 +326,7 @@ async function groupCommand(message, api, config, store, username) {
         `Мут по умолчанию: ${config.defaultMute ?? 60} мин. Автомут: ${config.warnThreshold ? `после ${config.warnThreshold} предупреждений на ${config.warningMute} мин.` : "выключен"}`,
         "Интерактив: /modpoll — поделиться открытым опросом · /xp <баллы> <причина>",
         "Анонимные жалобы: /reports",
+        "Личная сводка об участнике — /modinfo.",
         "Исключения из допуска: /modexempt · /modunexempt",
         ...(config.disabledCommands?.size ? [`Отключены в настройках: ${[...config.disabledCommands].map(name => `/${name}`).join(", ")}`] : []),
         "Укажи ID или ответь на сообщение участника. Причину допиши в конце, например /mute 2ч Спам в чате."
@@ -312,8 +385,7 @@ async function groupCommand(message, api, config, store, username) {
         target.remainder = target.remainder.slice((separated?.[0] ?? duration).length).trim();
       }
     }
-    const reason = target.remainder.replace(/^(?:—|--)(?:\s+|$)/u, "")
-      .replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/gu, " ").trim();
+    const reason = singleLine(target.remainder.replace(/^(?:—|--)(?:\s+|$)/u, ""));
     if (reason.length > 500) return say("Сократи причину до 500 символов.");
     if (config.requireReason && ["warn", "mute", "ban", "kick"].includes(command) && !reason) {
       return say("Добавь причину в конце команды. Например, /warn Оскорбление участника.");
@@ -338,7 +410,7 @@ async function groupCommand(message, api, config, store, username) {
     await applyGroupAction(autoMute ? "mute" : command, untilDate, payload, api);
     const expiry = now + (config.warningDays ?? 7) * dayMs;
     const recorded = store.recordModAction(chat, message.message_id, target.user, admin, command,
-      reason, now, expiry);
+      reason, now, expiry, untilDate ?? null);
     if (!recorded && command === "unwarn") return sayAbout(subject, "📋 Предупреждения", describeWarnings());
     if (!recorded) return;
     if (command === "warn") return sayAbout(subject, "🦊 Предупреждение",
@@ -360,4 +432,4 @@ async function groupCommand(message, api, config, store, username) {
   }
 }
 
-module.exports = { groupCommand, handleJoin, handleConsent, moderationMenu };
+module.exports = { groupCommand, handleJoin, handleConsent, moderationMenu, moderationSummary };
